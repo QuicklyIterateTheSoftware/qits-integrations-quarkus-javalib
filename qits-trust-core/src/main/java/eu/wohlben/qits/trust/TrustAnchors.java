@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import org.jboss.logging.Logger;
@@ -26,7 +27,8 @@ import org.jboss.logging.Logger;
  * }</pre>
  *
  * <p>At startup this bean schedules the first fetch on a thread of its own and returns, so boot
- * never waits on qits-certificates; it fetches again every {@code qits.trust.poll}. Until a fetch
+ * never waits on qits-certificates; it fetches again every {@code qits.trust.initial-retry} (30s)
+ * until a bundle is held, and every {@code qits.trust.poll} (10m) after that. Until a fetch
  * has succeeded both accessors are empty, and a creator leaves the variable out — a container then
  * starts with the public trust it always had. Neither accessor ever throws or blocks.
  *
@@ -98,9 +100,38 @@ public class TrustAnchors {
               return thread;
             });
     AnchorPoller current = poller;
-    // Fixed DELAY, so a slow fetch is never overlapped by the next one.
-    scheduler.scheduleWithFixedDelay(
-        current::poll, 0, Math.max(1, settings.poll().toMillis()), TimeUnit.MILLISECONDS);
+    ScheduledExecutorService executor = scheduler;
+    executor.schedule(() -> cycle(executor, current, settings), 0, TimeUnit.MILLISECONDS);
+  }
+
+  /**
+   * One fetch, then the next one scheduled after it — so two never overlap. While no bundle is held
+   * the pause is {@code qits.trust.initial-retry} (a cold boot where qits-certificates comes up a
+   * little later is not left without trust for a whole poll); once one is held it is {@code
+   * qits.trust.poll}, and a later failure keeps the bundle and waits the full poll.
+   */
+  private static void cycle(
+      ScheduledExecutorService executor, AnchorPoller poller, TrustSettings settings) {
+    try {
+      poller.poll();
+    } finally {
+      if (!executor.isShutdown()) {
+        try {
+          executor.schedule(
+              () -> cycle(executor, poller, settings),
+              nextDelay(poller.pem().isPresent(), settings).toMillis(),
+              TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException e) {
+          // Shut down between the check and the schedule: nothing more to do.
+        }
+      }
+    }
+  }
+
+  /** The pause before the next fetch: the poll once a bundle is held, the retry before. */
+  static Duration nextDelay(boolean held, TrustSettings settings) {
+    Duration delay = held ? settings.poll() : settings.initialRetry();
+    return delay.toMillis() < 1 ? Duration.ofMillis(1) : delay;
   }
 
   void stop(@Observes ShutdownEvent event) {

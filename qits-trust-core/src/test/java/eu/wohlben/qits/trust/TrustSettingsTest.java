@@ -29,6 +29,7 @@ class TrustSettingsTest {
         URI.create("https://certificates.qits.example.test/certificates/api/anchors"),
         settings.url().orElseThrow());
     assertEquals(Duration.ofMinutes(10), settings.poll());
+    assertEquals(Duration.ofSeconds(30), settings.initialRetry());
     assertEquals(Duration.ofSeconds(10), settings.timeout());
     assertTrue(settings.bearer());
     assertEquals("qits", settings.client());
@@ -65,11 +66,13 @@ class TrustSettingsTest {
                     "qits.trust.enabled", "false",
                     "qits.trust.bearer.enabled", "false",
                     "qits.trust.bearer.client", "peers",
-                    "qits.trust.poll", "30s")));
+                    "qits.trust.poll", "30s",
+                    "qits.trust.initial-retry", "2s")));
     assertFalse(settings.enabled());
     assertFalse(settings.bearer());
     assertEquals("peers", settings.client());
     assertEquals(Duration.ofSeconds(30), settings.poll());
+    assertEquals(Duration.ofSeconds(2), settings.initialRetry());
   }
 
   private static PropertiesConfigSource defaults() {

@@ -48,6 +48,7 @@ class TrustAnchorsStartTest {
         url,
         unresolved,
         Duration.ofMinutes(10),
+        Duration.ofSeconds(30),
         Duration.ofSeconds(10),
         true,
         "qits",

@@ -17,7 +17,8 @@ import org.eclipse.microprofile.config.ConfigProvider;
  * @param enabled {@code qits.trust.enabled}: false switches everything off
  * @param url the anchors door, or empty when it cannot be resolved (blank {@code QITS_DOMAIN})
  * @param unresolved why {@code url} is empty, or null when it is present
- * @param poll the pause between fetches after the first
+ * @param poll the pause between fetches once a bundle is held
+ * @param initialRetry the pause between fetches while no bundle is held yet
  * @param timeout one fetch's request timeout
  * @param bearer whether the fetch carries the named oidc client's token
  * @param client the {@code quarkus.oidc-client.<name>} that mints it
@@ -28,6 +29,7 @@ public record TrustSettings(
     Optional<URI> url,
     String unresolved,
     Duration poll,
+    Duration initialRetry,
     Duration timeout,
     boolean bearer,
     String client,
@@ -37,6 +39,7 @@ public record TrustSettings(
   public static final String ENABLED = PREFIX + "enabled";
   public static final String ANCHORS_URL = PREFIX + "anchors-url";
   public static final String POLL = PREFIX + "poll";
+  public static final String INITIAL_RETRY = PREFIX + "initial-retry";
   public static final String TIMEOUT = PREFIX + "timeout";
   public static final String BEARER_ENABLED = PREFIX + "bearer.enabled";
   public static final String BEARER_CLIENT = PREFIX + "bearer.client";
@@ -72,6 +75,7 @@ public record TrustSettings(
         url,
         unresolved,
         config.getOptionalValue(POLL, Duration.class).orElse(Duration.ofMinutes(10)),
+        config.getOptionalValue(INITIAL_RETRY, Duration.class).orElse(Duration.ofSeconds(30)),
         config.getOptionalValue(TIMEOUT, Duration.class).orElse(Duration.ofSeconds(10)),
         config.getOptionalValue(BEARER_ENABLED, Boolean.class).orElse(true),
         config.getOptionalValue(BEARER_CLIENT, String.class).orElse("qits"),

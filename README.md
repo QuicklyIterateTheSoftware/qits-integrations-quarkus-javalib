@@ -1487,8 +1487,12 @@ A `%dev` profile without a domain needs nothing. It logs one INFO and stays empt
 ## Behaviour
 
 - **At startup, without blocking boot.** A `StartupEvent` observer schedules the first fetch at
-  once on a daemon thread of its own (`qits-trust-anchors`) and returns. After that the fetch runs
-  again every `qits.trust.poll`, with a fixed delay, so two fetches never overlap.
+  once on a daemon thread of its own (`qits-trust-anchors`) and returns. Each fetch schedules the
+  next one only after it finishes, so two fetches never overlap. **While no bundle is held yet**
+  the next fetch comes after `qits.trust.initial-retry` (30s). This covers a cold boot where
+  qits-certificates comes up after the creator, which would otherwise wait a full poll without
+  trust. **Once a bundle is held** the pause is `qits.trust.poll` (10m), and a failure from then on
+  keeps the bundle and waits the full poll.
 - **The request.** `GET <qits.trust.anchors-url>` with `Accept: application/x-pem-file`,
   `Authorization: Bearer <token>`, and `If-None-Match: <ETag>` of the bundle currently held. The
   client is a JDK `HttpClient` wrapped with `QitsHttpClients`, so it carries trace context and
@@ -1532,7 +1536,8 @@ a caller that reaches the door without going through the edge.
 | --- | --- | --- |
 | `qits.trust.enabled` | `true` | `false` switches everything off. |
 | `qits.trust.anchors-url` | `https://certificates.qits.${QITS_DOMAIN}/certificates/api/anchors` | The anchors door. |
-| `qits.trust.poll` | `10m` | The pause between fetches after the first one. |
+| `qits.trust.poll` | `10m` | The pause between fetches once a bundle is held. |
+| `qits.trust.initial-retry` | `30s` | The pause between fetches while no bundle is held yet (never fetched successfully). |
 | `qits.trust.timeout` | `10S` | One fetch's request timeout. |
 | `qits.trust.bearer.enabled` | `true` | `false` sends no Authorization header. |
 | `qits.trust.bearer.client` | `qits` | Which `quarkus.oidc-client.<name>` mints the token. |
@@ -1564,6 +1569,9 @@ a caller that reaches the door without going through the edge.
 - `AnchorBundleTest` covers the gate.
 - `TrustSettingsTest` covers the shipped defaults under a real SmallRye config, including a blank or
   missing `QITS_DOMAIN`.
+- `TrustAnchorsScheduleTest` uses short durations against `FakeCertificates`. While the bundle is
+  empty it retries at the `initial-retry` pace, then once a bundle is held it waits the hour-long
+  poll. A failure after a bundle is held keeps it and waits the poll, not the retry.
 - `TrustAnchorsStartTest` covers the blank domain (one INFO, empty) and the switched-off bean.
 - `TrustAnchorsTest` boots Quarkus against the fake door and a stub idp. It proves that the startup
   fetch carries the `qits` client's minted token and becomes the env entry.
