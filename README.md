@@ -1,7 +1,7 @@
 # qits-integrations-quarkus-javalib
 
 Quarkus glue every qits service needs and no service owns. The reactor is
-`eu.wohlben.qits:qits-integrations-quarkus`, with nine modules today:
+`eu.wohlben.qits:qits-integrations-quarkus`, with ten modules today:
 
 | Module | Coordinates | What it is |
 | --- | --- | --- |
@@ -12,6 +12,7 @@ Quarkus glue every qits service needs and no service owns. The reactor is
 | `qits-http-core/` | `eu.wohlben.qits:qits-http-core` | Service-to-service HTTP that says who is calling: `QitsHttpClients.wrap` turns a raw `java.net.http.HttpClient` into one that opens a CLIENT span and sends `traceparent` plus `X-Qits-Caller`; REST clients get the caller header from a filter; receivers record it on the server span as `qits.caller`. |
 | `qits-offline-core/` | `eu.wohlben.qits:qits-offline-core` | The server half of offline-first PWAs, opt-in per operation with `@OfflineCapable`: `Idempotency-Key` writes that run once and replay, record versions on the wire (`ETag`, `If-Match`, 412/428), changed-since reads by transaction id with tombstones, and every refusal as `application/problem+json`. |
 | `qits-telemetry-core/` | `eu.wohlben.qits:qits-telemetry-core` | Telemetry export that carries a bearer: CDI `SpanExporter`/`LogRecordExporter`/`MetricExporter` beans on the upstream OTLP/HTTP builders, whose header supplier attaches the `qits` oidc client's current token on every export. |
+| `qits-trust-core/` | `eu.wohlben.qits:qits-trust-core` | The platform's trust anchors as a bean: `TrustAnchors` fetches qits-certificates' CA bundle in the background with the `qits` oidc client's bearer, revalidates it by ETag, accepts only CA certificates, and hands creators `QITS_TRUST_ANCHORS=<pem>`. |
 | `qits-service-mock/` | `eu.wohlben.qits:qits-service-mock` | Recording mocks of platform services for cross-service integration tests: the generic `MockService` (stub JSON routes, record every request), plus `idp.MockIdp` adding the one thing canned JSON can't fake — key material and RS256 token minting. Test scope for consumers. |
 | `qits-pact-consumer/` | `eu.wohlben.qits:qits-pact-consumer` | The consumer half of the contracts: reads providers' golden masters off the test classpath and turns a (provider state, operation) into a pact row that binds only what the consumer reads. Test scope for consumers. |
 
@@ -1434,6 +1435,142 @@ current bearer, and that a token refreshed after expiry is on the next export. `
 covers the opt-out. `BearerHeadersTest` covers the supplier against a token that changes on
 command: refresh, no token → no header with a single WARN, a second outage warns again, and a
 throwing source.
+
+---
+
+# qits-trust-core
+
+## What it is
+
+The platform's trust anchors as a bean (epic qits-2524). qits-certificates serves the PEM bundle of
+its CA certificates (every PENDING, ACTIVE and RETIRING one, ACTIVE first) on `GET
+/certificates/api/anchors`. Every service that creates containers hands that bundle to them as env
+`QITS_TRUST_ANCHORS`, and this module is how it gets the bundle.
+
+```java
+@Inject TrustAnchors anchors;
+
+anchors.envEntry().ifPresent(e -> env.put(e.getKey(), e.getValue()));
+```
+
+| Class | |
+| --- | --- |
+| `TrustAnchors` | The `@ApplicationScoped` bean. `Optional<String> pem()` is the bundle last fetched; `Optional<Map.Entry<String,String>> envEntry()` is `QITS_TRUST_ANCHORS=<pem>`. Both are empty before the first good fetch. Neither one ever throws or blocks. |
+| `AnchorPoller` | One fetch, and the bundle it leaves behind. |
+| `AnchorBundle` | The gate a body passes before it is taken. |
+| `OidcBearerSource` | The bearer: `OidcClients.getClient(<name>)` + `TokensHelper`, bounded wait. This is qits-telemetry-core's class, copied rather than shared so that neither module depends on the other. |
+| `TrustSettings` | The `qits.trust.*` keys, read once at startup. |
+
+## Adoption
+
+```xml
+<dependency>
+    <groupId>eu.wohlben.qits</groupId>
+    <artifactId>qits-trust-core</artifactId>
+    <version>${qits.trust-core.version}</version>
+</dependency>
+```
+
+It brings `quarkus-oidc-client`, `quarkus-arc` and `qits-http-core` (same version as this module).
+The Quarkus versions come from the service's own Quarkus BOM. The first adoption gets no maintenance
+bump, so each consumer pins the version itself.
+
+Nothing needs configuring in a deployed service that already has the `qits` oidc client (see the
+block in qits-telemetry-core's Adoption above) and `QITS_DOMAIN`. The test profile turns it off:
+
+```properties
+%test.qits.trust.enabled=false
+```
+
+A `%dev` profile without a domain needs nothing. It logs one INFO and stays empty.
+
+## Behaviour
+
+- **At startup, without blocking boot.** A `StartupEvent` observer schedules the first fetch at
+  once on a daemon thread of its own (`qits-trust-anchors`) and returns. After that the fetch runs
+  again every `qits.trust.poll`, with a fixed delay, so two fetches never overlap.
+- **The request.** `GET <qits.trust.anchors-url>` with `Accept: application/x-pem-file`,
+  `Authorization: Bearer <token>`, and `If-None-Match: <ETag>` of the bundle currently held. The
+  client is a JDK `HttpClient` wrapped with `QitsHttpClients`, so it carries trace context and
+  `X-Qits-Caller` and rides out an edge switchover. It never follows a redirect.
+- **The answer.** A `200` whose body passes `AnchorBundle` is taken, together with its ETag. A
+  `304` means the bundle held is current. **Anything else keeps the bundle held exactly as it
+  was**: another status, a refused body, a connection failure, a timeout.
+- **Validation.** The body must parse with the JDK's `CertificateFactory` as at least one X.509
+  certificate, and every certificate in it must be a CA (`basicConstraints` CA:true). A leaf, a mix
+  of CAs and a leaf, an error page answered 200, or an empty body are all refused. Containers only
+  ever receive trust anchors.
+- **Logging.** The first failure after a success (or since start) is **one WARN**. It gives the
+  reason, and also the bearer's reason when the request went without one. Later failures in the
+  same streak are DEBUG. The next success logs **one INFO**. A first or changed bundle logs an
+  INFO with its size and ETag.
+- **Blank `QITS_DOMAIN`.** The default URL cannot be resolved. The bean logs one INFO, makes no
+  request, and stays empty. Creators then leave the variable out. An explicit
+  `qits.trust.anchors-url` does not need a domain.
+- **Off.** `qits.trust.enabled=false` means no thread, no request and no oidc client. Nothing is
+  logged above DEBUG.
+
+## The bearer
+
+The anchors door is `@PermitAll` in qits-certificates. The service itself is `exposure: private`,
+though, so **the edge answers 401 to a request without a bearer**. Every fetch therefore carries
+the token of the named oidc client `quarkus.oidc-client.<qits.trust.bearer.client>` (default
+`qits`), which every creator service (qits-deployments, qits-workspaces, qits-ci, qits-agents,
+qits-projects) already configures for its peer calls. Tokens are minted and refreshed by
+`TokensHelper` and cached, and a fetch waits at most `qits.trust.bearer.timeout` for one that is not
+cached. The client is looked up lazily through `OidcClients`, never injected, so a consumer that
+switches the module or the bearer off does not have to configure a client. A token that cannot be
+minted does not raise an exception. The fetch goes out without a header, the edge's 401 counts as
+the failure, and the WARN names both.
+
+`qits.trust.bearer.enabled=false` sends no header and never touches the oidc client. It is meant for
+a caller that reaches the door without going through the edge.
+
+## Config
+
+| Key | Default | |
+| --- | --- | --- |
+| `qits.trust.enabled` | `true` | `false` switches everything off. |
+| `qits.trust.anchors-url` | `https://certificates.qits.${QITS_DOMAIN}/certificates/api/anchors` | The anchors door. |
+| `qits.trust.poll` | `10m` | The pause between fetches after the first one. |
+| `qits.trust.timeout` | `10S` | One fetch's request timeout. |
+| `qits.trust.bearer.enabled` | `true` | `false` sends no Authorization header. |
+| `qits.trust.bearer.client` | `qits` | Which `quarkus.oidc-client.<name>` mints the token. |
+| `qits.trust.bearer.timeout` | `5S` | The longest one fetch waits for a token that is not cached. |
+
+## Native
+
+- **Everything is created at runtime.** The HttpClient, the executor and its thread are created in
+  the `StartupEvent` observer. The `CertificateFactory` is created per validation. No static holds
+  any of them, and there is no `SecureRandom` either, so nothing ends up in the image heap.
+- **No reflection, no extension.** It uses plain ArC beans, a JDK `ScheduledExecutorService` and
+  `java.net.http`, which native-image supports. There is no quarkus-scheduler, so a consumer needs
+  no extra config. The SUN provider's X.509 `CertificateFactory` is available in native images.
+- **HTTPS needs native SSL.** As in qits-telemetry-core: `quarkus-oidc` and `quarkus-rest-client`
+  enable it, and every creator service has at least one of them. A service with neither sets
+  `quarkus.ssl.native=true`.
+- **Proven where it is adopted.** This repository builds no application. The first creator's native
+  gate proves the image build.
+
+## Tests
+
+`./mvnw -pl qits-trust-core -am verify`.
+- `AnchorPollerTest` runs against `FakeCertificates`, a JDK `HttpServer` that answers 304 the way
+  `AnchorsResource` does. It covers: the first fetch with Accept and bearer; If-None-Match on the
+  next fetch, where a 304 keeps the bundle; a changed bundle; a failure that keeps the last value
+  and WARNs once per streak, then INFO on recovery; an unreachable door; an invalid body; a non-CA
+  certificate; no token, which sends no header and puts the reason in the WARN; a throwing bearer
+  source; and a body without an ETag.
+- `AnchorBundleTest` covers the gate.
+- `TrustSettingsTest` covers the shipped defaults under a real SmallRye config, including a blank or
+  missing `QITS_DOMAIN`.
+- `TrustAnchorsStartTest` covers the blank domain (one INFO, empty) and the switched-off bean.
+- `TrustAnchorsTest` boots Quarkus against the fake door and a stub idp. It proves that the startup
+  fetch carries the `qits` client's minted token and becomes the env entry.
+- `TrustAnchorsDisabledTest` proves that `enabled=false` asks neither the door nor the idp.
+
+There is no consumer pact row yet. qits-certificates recorded only the JSON form of `getAnchors`,
+and that form carries no PEM.
 
 ---
 

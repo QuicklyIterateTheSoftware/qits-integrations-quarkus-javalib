@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <!-- The platform's trust anchors, as a bean (epic qits-2524). qits-certificates serves the PEM
+         bundle of its CA certificates on GET /certificates/api/anchors; every service that creates
+         containers hands that bundle to them as env QITS_TRUST_ANCHORS. TrustAnchors fetches it in
+         the background at startup, polls it with If-None-Match, validates every body before it is
+         taken (X.509, CA:true only), and keeps the last good value through any outage.
+
+         EXTENSIONS AT COMPILE SCOPE, like qits-telemetry-core: quarkus-oidc-client mints the bearer
+         the private edge in front of qits-certificates asks for, and quarkus-arc runs the startup
+         observer. qits-http-core wraps the JDK client (trace context, caller, edge-switchover
+         retry). Every version comes from the consumer's own Quarkus BOM or this reactor. -->
+    <parent>
+        <groupId>eu.wohlben.qits</groupId>
+        <artifactId>qits-integrations-quarkus</artifactId>
+        <version>2026.1125.60148</version>
+    </parent>
+
+    <artifactId>qits-trust-core</artifactId>
+    <packaging>jar</packaging>
+    <name>qits-trust-core</name>
+
+    <dependencies>
+        <dependency>
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-arc</artifactId>
+        </dependency>
+        <dependency>
+            <!-- OidcClients and TokensHelper: the bearer is the named client's (`qits` by default),
+                 the same one qits-telemetry-core and every peer call on the estate mints. -->
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-oidc-client</artifactId>
+        </dependency>
+        <dependency>
+            <!-- QitsHttpClients.wrap: the fetch is a peer call like any other, so it carries the
+                 trace context and X-Qits-Caller, and rides out an edge switchover. -->
+            <groupId>eu.wohlben.qits</groupId>
+            <artifactId>qits-http-core</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-junit5</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <artifactId>maven-compiler-plugin</artifactId>
+            </plugin>
+            <plugin>
+                <artifactId>maven-surefire-plugin</artifactId>
+            </plugin>
+            <plugin>
+                <!-- The consuming app discovers TrustAnchors from this index. Without it the bean is
+                     unsatisfied on a consumer's classpath. -->
+                <groupId>io.smallrye</groupId>
+                <artifactId>jandex-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>
