@@ -41,6 +41,9 @@
             <groupId>eu.wohlben.qits</groupId>
             <artifactId>qits-http-core</artifactId>
             <version>${project.version}</version>
+            <!-- PROVIDED: every consumer already pins qits-http-core itself, and qits-publish refuses
+                 to bundle a second reactor jar into this one (both carry a META-INF/jandex.idx). -->
+            <scope>provided</scope>
         </dependency>
 
         <dependency>
