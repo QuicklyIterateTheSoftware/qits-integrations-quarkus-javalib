@@ -5,7 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.quarkus.security.identity.SecurityIdentity;
+import jakarta.json.Json;
+import java.util.Map;
 import java.util.Optional;
+import org.eclipse.microprofile.jwt.JsonWebToken;
 import org.junit.jupiter.api.Test;
 
 /** Reading a machine token off an identity: what is there, what is not, and what that means. */
@@ -130,5 +133,55 @@ class MachineIdentityTest {
         TestTokens.machine(WORKSPACES, WORKSPACES).claim(QitsClaims.WORKSPACE, "ws-1").build();
     assertFalse(MachineIdentity.matchesWorkspace(noPlatformAudience, "ws-1"));
     assertFalse(MachineIdentity.matchesProject(identity, "ws-1"));
+  }
+
+  @Test
+  void anExchangedTokenNamesItsActor() {
+    // quarkus-oidc and smallrye-jwt hand a nested claim back as JSON-P; a plain map is read too.
+    JsonWebToken jsonP =
+        jwt(
+            TestTokens.machine(CI, PLATFORM)
+                .claim(
+                    QitsClaims.ACT,
+                    Json.createObjectBuilder().add("sub", "prod-qits-egress").build())
+                .build());
+    JsonWebToken map =
+        jwt(
+            TestTokens.machine(CI, PLATFORM)
+                .claim(QitsClaims.ACT, Map.of("sub", "prod-qits-egress"))
+                .build());
+
+    assertEquals(Optional.of("prod-qits-egress"), MachineIdentity.actor(jsonP));
+    assertEquals(Optional.of("prod-qits-egress"), MachineIdentity.actor(map));
+  }
+
+  @Test
+  void aTokenWithoutActHasNoActor() {
+    JsonWebToken noAct = jwt(TestTokens.machine(CI, PLATFORM).build());
+
+    assertEquals(Optional.empty(), MachineIdentity.actor(noAct));
+    assertEquals(Optional.empty(), MachineIdentity.actor(null));
+  }
+
+  @Test
+  void aMalformedActNamesNobody() {
+    Object[] malformed = {
+      "prod-qits-egress",
+      Json.createValue("prod-qits-egress"),
+      Map.of(),
+      Map.of("sub", 42),
+      Map.of("sub", " "),
+      Json.createObjectBuilder().add("sub", 42).build(),
+      Json.createObjectBuilder().add("client_id", "prod-qits-egress").build(),
+      Json.createArrayBuilder().add("prod-qits-egress").build(),
+    };
+    for (Object act : malformed) {
+      JsonWebToken token = jwt(TestTokens.machine(CI, PLATFORM).claim(QitsClaims.ACT, act).build());
+      assertEquals(Optional.empty(), MachineIdentity.actor(token), "act=" + act);
+    }
+  }
+
+  private static JsonWebToken jwt(SecurityIdentity identity) {
+    return (JsonWebToken) identity.getPrincipal();
   }
 }

@@ -1,7 +1,9 @@
 package eu.wohlben.qits.auth;
 
 import io.quarkus.security.identity.SecurityIdentity;
+import jakarta.json.JsonObject;
 import jakarta.json.JsonString;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import org.eclipse.microprofile.config.ConfigProvider;
@@ -114,6 +116,38 @@ public final class MachineIdentity {
    */
   public static boolean matchesBranch(SecurityIdentity identity, String branch) {
     return hasAudience(identity) && claimMatches(identity, QitsClaims.BRANCH, branch);
+  }
+
+  /**
+   * The client a token was exchanged for — the {@code sub} of its {@link QitsClaims#ACT} claim. A
+   * target that wants to tell a proxied call from a direct one asks this; every other check reads
+   * the token exactly as it reads the subject's own.
+   *
+   * <p>Empty when the token is {@code null}, carries no {@code act}, or carries one that is not an
+   * object with a non-blank string {@code sub}: a malformed actor names nobody.
+   */
+  public static Optional<String> actor(JsonWebToken jwt) {
+    if (jwt == null) {
+      return Optional.empty();
+    }
+    Object act = jwt.getClaim(QitsClaims.ACT);
+    Object sub;
+    if (act instanceof JsonObject json) {
+      sub = json.get("sub");
+    } else if (act instanceof Map<?, ?> map) {
+      sub = map.get("sub");
+    } else {
+      return Optional.empty();
+    }
+    String value;
+    if (sub instanceof JsonString json) {
+      value = json.getString();
+    } else if (sub instanceof String string) {
+      value = string;
+    } else {
+      return Optional.empty();
+    }
+    return value.isBlank() ? Optional.empty() : Optional.of(value);
   }
 
   private static JsonWebToken token(SecurityIdentity identity) {

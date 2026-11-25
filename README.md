@@ -652,8 +652,8 @@ the claim checks and the gate.
 
 | Class | |
 | --- | --- |
-| `QitsClaims` | The claim names (`project`, `workspace`, `branch`) and the `*` that covers every value. Service ids are config, never constants. |
-| `MachineIdentity` | Static, CDI-free reads of a validated token off a `SecurityIdentity`. |
+| `QitsClaims` | The claim names (`project`, `workspace`, `branch`), the never-granted `act` of an exchanged token, and the `*` that covers every value. Service ids are config, never constants. |
+| `MachineIdentity` | Static, CDI-free reads of a validated token off a `SecurityIdentity`; `actor(JsonWebToken)` names the client an exchanged token was minted for (its `act.sub`). |
 | `MachineAuth` | The `require*` guards, and the rollout gate they sit behind. |
 
 ## Adoption

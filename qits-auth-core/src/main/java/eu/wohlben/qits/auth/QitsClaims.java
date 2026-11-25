@@ -41,6 +41,14 @@ public final class QitsClaims {
   /** The coding agent a token belongs to; only on an agent's credential. */
   public static final String AGENT = "agent";
 
+  /**
+   * The actor a token was exchanged for (RFC 8693 {@code act}): an object whose {@code sub} names
+   * the client that called on the subject's behalf, such as the egress proxy. Only qits-idp's token
+   * exchange sets it — no client is ever granted it — so it is not one of {@link #NAMES}. Read it
+   * with {@link MachineIdentity#actor(org.eclipse.microprofile.jwt.JsonWebToken)}.
+   */
+  public static final String ACT = "act";
+
   /** Every structured claim qits-idp can grant. */
   public static final Set<String> NAMES = Set.of(PROJECT, WORKSPACE, BRANCH, AGENT);
 
