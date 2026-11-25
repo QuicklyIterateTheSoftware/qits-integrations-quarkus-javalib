@@ -1471,7 +1471,7 @@ anchors.envEntry().ifPresent(e -> env.put(e.getKey(), e.getValue()));
 </dependency>
 ```
 
-It brings `quarkus-oidc-client` and `quarkus-arc`. `qits-http-core` is PROVIDED: the consumer must already depend on it (every creator does), because qits-publish will not bundle a second reactor jar into this one.
+It brings `quarkus-oidc-client`, `quarkus-arc` and `qits-http-core` (same version as this module). `qits-http-core` is linked in `release.yml`, not bundled: the published pom depends on that release of it.
 The Quarkus versions come from the service's own Quarkus BOM. The first adoption gets no maintenance
 bump, so each consumer pins the version itself.
 
