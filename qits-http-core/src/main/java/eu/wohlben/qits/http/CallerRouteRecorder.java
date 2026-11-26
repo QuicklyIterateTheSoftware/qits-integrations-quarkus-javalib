@@ -75,8 +75,11 @@ public class CallerRouteRecorder {
     routingContext.next();
   }
 
-  /** The span attached to the request's own context, else the current one. */
-  static Span serverSpan(HttpServerRequest request) {
+  /**
+   * The SERVER span attached to the request's own context, else the current one. Public for
+   * qits-auth-core's {@code ChainRouteRecorder}, which records the call chain on the same span.
+   */
+  public static Span serverSpan(HttpServerRequest request) {
     if (request instanceof HttpServerRequestInternal internal) {
       Context context = internal.context();
       Object otel = context == null ? null : context.getLocal(OTEL_CONTEXT_KEY);

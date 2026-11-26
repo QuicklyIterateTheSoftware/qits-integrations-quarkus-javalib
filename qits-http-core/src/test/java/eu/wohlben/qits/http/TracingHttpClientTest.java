@@ -261,6 +261,77 @@ class TracingHttpClientTest {
         TracingHttpClient.redacted(URI.create("https://user:pw@example.org/a/b?token=x#f")));
   }
 
+  private static final String ORIGIN = "4bf92f3577b34da6a3ce929d0e0e4736";
+
+  @Test
+  void insideAChainEveryRequestCarriesBothChainHeaders() throws Exception {
+    ChainContext.with(
+        new ChainContext(ORIGIN, "user-uuid"),
+        () -> {
+          try {
+            client.send(request("/chain"), HttpResponse.BodyHandlers.discarding());
+          } catch (Exception e) {
+            throw new IllegalStateException(e);
+          }
+        });
+
+    HttpHeaders headers = arrived();
+    assertEquals(ORIGIN, headers.firstValue(ChainContext.ORIGIN_HEADER).orElseThrow());
+    assertEquals("user-uuid", headers.firstValue(ChainContext.ON_BEHALF_OF_HEADER).orElseThrow());
+  }
+
+  @Test
+  void anAsyncRequestCarriesTheChainItWasSentIn() throws Exception {
+    var future =
+        ChainContext.call(
+            new ChainContext(ORIGIN, "tok-agent"),
+            () -> client.sendAsync(request("/async-chain"), HttpResponse.BodyHandlers.discarding()));
+    future.get(10, TimeUnit.SECONDS);
+
+    HttpHeaders headers = arrived();
+    assertEquals(ORIGIN, headers.firstValue(ChainContext.ORIGIN_HEADER).orElseThrow());
+    assertEquals("tok-agent", headers.firstValue(ChainContext.ON_BEHALF_OF_HEADER).orElseThrow());
+  }
+
+  @Test
+  void outsideAnyChainTheCurrentTraceStartsOneOnBehalfOfNobody() throws Exception {
+    Span scheduler = otel.getTracer("test").spanBuilder("scheduled").startSpan();
+    try (Scope ignored = scheduler.makeCurrent()) {
+      client.send(request("/scheduled"), HttpResponse.BodyHandlers.discarding());
+    } finally {
+      scheduler.end();
+    }
+
+    HttpHeaders headers = arrived();
+    assertEquals(
+        scheduler.getSpanContext().getTraceId(),
+        headers.firstValue(ChainContext.ORIGIN_HEADER).orElseThrow());
+    assertTrue(headers.firstValue(ChainContext.ON_BEHALF_OF_HEADER).isEmpty());
+  }
+
+  @Test
+  void chainHeadersTheRequestAlreadyCarriesWin() throws Exception {
+    String stated = "0af7651916cd43dd8448eb211c80319c";
+    ChainContext.with(
+        new ChainContext(ORIGIN, "user-uuid"),
+        () -> {
+          try {
+            client.send(
+                HttpRequest.newBuilder(uri("/stated"))
+                    .header(ChainContext.ORIGIN_HEADER, stated)
+                    .header(ChainContext.ON_BEHALF_OF_HEADER, "someone")
+                    .build(),
+                HttpResponse.BodyHandlers.discarding());
+          } catch (Exception e) {
+            throw new IllegalStateException(e);
+          }
+        });
+
+    HttpHeaders headers = arrived();
+    assertEquals(List.of(stated), headers.allValues(ChainContext.ORIGIN_HEADER));
+    assertEquals(List.of("someone"), headers.allValues(ChainContext.ON_BEHALF_OF_HEADER));
+  }
+
   private HttpRequest request(String pathAndQuery) {
     return HttpRequest.newBuilder(uri(pathAndQuery)).build();
   }

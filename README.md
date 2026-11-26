@@ -628,6 +628,61 @@ name**, so this module does not depend on it; the fixture mirror of `OfflineCapa
 `OfflineRecord`, `ChangesPage` and `Tombstone` in this module's test sources is where a rename
 surfaces.
 
+## The call chain: origin trace and on-behalf-of
+
+Every hop of one request chain — calls 1 → 2 → 3, and the events they cause — sees the same two
+values (qits-2542, feature qits-2692). qits-toggles freezes an evaluation on the first, and matches
+its user rule on the second.
+
+| Header | `ChainContext` | Span attribute | |
+| --- | --- | --- | --- |
+| `X-Qits-Origin-Trace-Id` | `originTraceId()` | `qits.origin_trace_id` | The 32-lowercase-hex W3C trace id of the chain's **first** call. Always present in a scope. |
+| `X-Qits-On-Behalf-Of` | `onBehalfOf()` | `qits.on_behalf_of` | The bearer `sub` of the person (user UUID) or agent (`tok-…`) the chain acts for; `null` when nobody — a scheduler's chain, an anonymous one. |
+
+**The API** is `ChainContext`, here in qits-http-core:
+
+- `ChainContext.current()` is the chain this thread works for, `null` outside any.
+- `ChainContext.with(chain, runnable)` / `call(chain, callable)` run a body inside a chain and
+  restore what was there — for the event dispatcher and for any hand-off to an executor, which
+  captures `current()` first. It is a plain `ThreadLocal`, deliberately not inheritable: the
+  discipline of qits-eventstream's `CausationScope`.
+- `ChainContext.outgoing()` is what an outgoing call carries: `current()`, or outside any scope (a
+  scheduler, a startup hook) a chain starting at the current span's trace id on behalf of nobody.
+- `parseOrigin` / `parseOnBehalfOf` are the validation both sides share.
+
+**Outbound, nothing to write.** `ChainClientFilter` stamps both headers on every REST-client
+request and `TracingHttpClient` on every raw `QitsHttpClients` request (a WebSocket handshake
+too; an async send captures the chain before its retries leave the caller's thread). A header the
+caller set itself wins; there are no hand-stamped call sites.
+
+**Inbound, in qits-auth-core**, where the validated bearer is at hand — `ChainServerFilter` for
+JAX-RS, `ChainRouteRecorder` for plain Vert.x routes; both apply `ChainRule`:
+
+- **A plain service client** — a JWT whose `groups` contain `qits:system`, with no
+  `context_kind`, no `credential_type`, no `act` and a `sub` that is not a commissioned `dyn-`
+  client — has both headers **inherited** when well-formed. Without the origin header the request's
+  own SERVER-span trace id starts the chain; without the on-behalf-of header there is nobody.
+- **Any other authenticated caller** — a person, an agent, a desk, a `dyn-` client, an exchanged
+  token — has both headers **ignored**: the chain starts at its own trace id and acts on behalf of
+  its own `sub`. A person's or an agent's call always speaks for its own bearer.
+- **Anonymous**: its own trace id, nobody.
+- **Malformed values are ignored, never echoed onward**: an origin that is not 32 lowercase hex
+  (or is all zeros), an on-behalf-of that is blank, longer than 255 characters, padded with
+  whitespace or carrying a control character. Without OpenTelemetry a random trace id stands in
+  for the request's own, so a scope always has an origin.
+
+This is the anti-impersonation rule's **second wall**. The first is qits-edge-service, which strips
+every `X-Qits-*` header from all callers but a `qits:system` bearer, and keeps these two for that
+one (`SERVICE_ATTRIBUTION`, qits-2693). A browser cannot put either header past the edge.
+
+`ChainServerFilter` swaps the scope in on the resource method's thread and its response half
+restores it, as `EnvironmentServerFilter` does. `ChainRouteRecorder` is one `router.route()` at order
+-120 — **after** Quarkus authenticates (-200) and before it authorizes (-100), because the rule needs
+the identity; under lazy authentication it resolves the deferred identity, and a failure counts as
+anonymous. It keeps the chain on the routing context (`ChainRouteRecorder.of(rc)`) and runs the rest
+of routing inside it, so a synchronous handler reads `ChainContext.current()`; a handler that moves
+to a worker re-establishes `of(rc)` with `with`. Neither ever fails a request.
+
 ---
 
 # qits-auth-core
@@ -656,6 +711,7 @@ the claim checks and the gate.
 | `QitsClaims` | The claim names (`project`, `workspace`, `branch`), the never-granted `act` of an exchanged token, and the `*` that covers every value. Service ids are config, never constants. |
 | `MachineIdentity` | Static, CDI-free reads of a validated token off a `SecurityIdentity`; `actor(JsonWebToken)` names the client an exchanged token was minted for (its `act.sub`). |
 | `MachineAuth` | The `require*` guards, and the rollout gate they sit behind. |
+| `ChainRule`, `ChainServerFilter`, `ChainRouteRecorder` | The inbound half of the call chain: which `ChainContext` (qits-http-core) a request runs in, honouring `X-Qits-Origin-Trace-Id` / `X-Qits-On-Behalf-Of` only from a plain service client. See [the call chain](#the-call-chain-origin-trace-and-on-behalf-of). qits-auth-core depends on qits-http-core for it. |
 
 ## Adoption
 

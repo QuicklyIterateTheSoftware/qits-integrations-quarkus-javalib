@@ -34,8 +34,10 @@ import javax.net.ssl.SSLParameters;
 /**
  * An {@link HttpClient} that sends every request as a traced, named service-to-service call: a
  * CLIENT span per exchange, the W3C trace context of that span in the request headers, and {@link
- * CallerHeader#NAME} unless the request already says who is calling. Everything else — pool,
- * executor, TLS, redirects, lifecycle — is the wrapped client's, delegated method for method.
+ * CallerHeader#NAME} unless the request already says who is calling, and the call chain ({@link
+ * ChainContext#outgoing()}) as {@link ChainContext#ORIGIN_HEADER} and {@link
+ * ChainContext#ON_BEHALF_OF_HEADER} unless the request already carries them. Everything else —
+ * pool, executor, TLS, redirects, lifecycle — is the wrapped client's, delegated method for method.
  * Obtained through {@link QitsHttpClients#wrap}.
  *
  * <p>The span follows the OpenTelemetry HTTP client conventions as far as {@code java.net.http}
@@ -144,7 +146,8 @@ public final class TracingHttpClient extends HttpClient {
     Span span = start(request, attempt);
     HttpResponse<T> response;
     try (Scope ignored = span.makeCurrent()) {
-      response = delegate.send(stamp(request, Context.current()), handler);
+      HttpRequest stamped = stamp(request, Context.current(), ChainContext.outgoing());
+      response = delegate.send(stamped, handler);
     } catch (IOException | InterruptedException | RuntimeException | Error e) {
       fail(span, e);
       throw e;
@@ -170,13 +173,15 @@ public final class TracingHttpClient extends HttpClient {
       HttpResponse.BodyHandler<T> handler,
       HttpResponse.PushPromiseHandler<T> pushPromiseHandler) {
     Context parent = Context.current();
+    // Captured here, on the caller's thread: a retry runs on a timer thread the scope never saw.
+    ChainContext chain = ChainContext.outgoing();
     return retry.executeAsync(
         request.method(),
         request.uri(),
         replayable(request),
         attempt -> {
           try (Scope ignored = parent.makeCurrent()) {
-            return sendAsyncOnce(request, handler, pushPromiseHandler, attempt);
+            return sendAsyncOnce(request, handler, pushPromiseHandler, attempt, chain);
           }
         },
         RESPONSES);
@@ -186,11 +191,12 @@ public final class TracingHttpClient extends HttpClient {
       HttpRequest request,
       HttpResponse.BodyHandler<T> handler,
       HttpResponse.PushPromiseHandler<T> pushPromiseHandler,
-      int attempt) {
+      int attempt,
+      ChainContext chain) {
     Span span = start(request, attempt);
     CompletableFuture<HttpResponse<T>> future;
     try (Scope ignored = span.makeCurrent()) {
-      HttpRequest stamped = stamp(request, Context.current());
+      HttpRequest stamped = stamp(request, Context.current(), chain);
       future =
           pushPromiseHandler == null
               ? delegate.sendAsync(stamped, handler)
@@ -268,15 +274,24 @@ public final class TracingHttpClient extends HttpClient {
   }
 
   /**
-   * The request as it leaves: a copy carrying the trace context of {@code context} and the caller
-   * header. A copy because {@link HttpRequest} is immutable; the filter admits every header,
+   * The request as it leaves: a copy carrying the trace context of {@code context}, the caller
+   * header and the chain headers. A copy because {@link HttpRequest} is immutable; the filter admits every header,
    * since the original passed the JDK's own checks when it was built.
    */
-  private HttpRequest stamp(HttpRequest request, Context context) {
+  private HttpRequest stamp(HttpRequest request, Context context, ChainContext chain) {
     HttpRequest.Builder builder = HttpRequest.newBuilder(request, (name, value) -> true);
     propagator().inject(context, builder, SETTER);
     if (caller != null && request.headers().firstValue(CallerHeader.NAME).isEmpty()) {
       builder.setHeader(CallerHeader.NAME, caller);
+    }
+    if (chain != null) {
+      if (request.headers().firstValue(ChainContext.ORIGIN_HEADER).isEmpty()) {
+        builder.setHeader(ChainContext.ORIGIN_HEADER, chain.originTraceId());
+      }
+      if (chain.onBehalfOf() != null
+          && request.headers().firstValue(ChainContext.ON_BEHALF_OF_HEADER).isEmpty()) {
+        builder.setHeader(ChainContext.ON_BEHALF_OF_HEADER, chain.onBehalfOf());
+      }
     }
     return builder.build();
   }
@@ -378,6 +393,16 @@ public final class TracingHttpClient extends HttpClient {
               });
       if (caller != null && !named.contains(CallerHeader.NAME.toLowerCase(Locale.ROOT))) {
         header(CallerHeader.NAME, caller);
+      }
+      ChainContext chain = ChainContext.outgoing();
+      if (chain != null) {
+        if (!named.contains(ChainContext.ORIGIN_HEADER.toLowerCase(Locale.ROOT))) {
+          header(ChainContext.ORIGIN_HEADER, chain.originTraceId());
+        }
+        if (chain.onBehalfOf() != null
+            && !named.contains(ChainContext.ON_BEHALF_OF_HEADER.toLowerCase(Locale.ROOT))) {
+          header(ChainContext.ON_BEHALF_OF_HEADER, chain.onBehalfOf());
+        }
       }
       return builder.buildAsync(uri, listener);
     }
