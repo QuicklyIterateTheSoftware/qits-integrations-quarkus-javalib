@@ -1,17 +1,18 @@
 package eu.wohlben.qits.auth;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import eu.wohlben.qits.http.ChainContext;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
-import java.net.URISyntaxException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
@@ -31,36 +32,47 @@ class ChainNativeSafetyTest {
     List<String> offenders = new ArrayList<>();
     List<String> scanned = new ArrayList<>();
     for (Class<?> anchor : List.of(ChainRule.class, ChainContext.class)) {
-      Path root = classesRoot(anchor);
-      try (Stream<Path> files = Files.walk(root)) {
-        for (Path file : files.filter(f -> f.toString().endsWith(".class")).toList()) {
-          String name =
-              root.relativize(file).toString().replace(java.io.File.separatorChar, '.');
-          name = name.substring(0, name.length() - ".class".length());
-          if (name.endsWith("module-info") || name.endsWith("package-info")) {
-            continue;
-          }
-          Class<?> type = Class.forName(name, false, anchor.getClassLoader());
-          scanned.add(name);
-          for (Field field : type.getDeclaredFields()) {
-            if (Modifier.isStatic(field.getModifiers())
-                && Random.class.isAssignableFrom(field.getType())) {
-              offenders.add(name + "." + field.getName());
-            }
+      for (String name : classNames(anchor)) {
+        Class<?> type = Class.forName(name, false, anchor.getClassLoader());
+        scanned.add(name);
+        for (Field field : type.getDeclaredFields()) {
+          if (Modifier.isStatic(field.getModifiers())
+              && Random.class.isAssignableFrom(field.getType())) {
+            offenders.add(name + "." + field.getName());
           }
         }
       }
     }
-    assertFalse(scanned.isEmpty(), "nothing was scanned");
+    assertTrue(scanned.contains(ChainRule.class.getName()), "ChainRule was not scanned");
+    assertTrue(scanned.contains(ChainContext.class.getName()), "ChainContext was not scanned");
     assertEquals(List.of(), offenders, "a static Random breaks every consumer's native build");
   }
 
-  private static Path classesRoot(Class<?> anchor) throws URISyntaxException {
+  /**
+   * Every class in the module {@code anchor} comes from, read from a classes directory or from the
+   * module's jar: a reactor build that stops at {@code test} sees the sibling's {@code
+   * target/classes}, one that runs {@code verify} (CI) sees its packaged jar.
+   */
+  private static List<String> classNames(Class<?> anchor) throws Exception {
     Path location = Path.of(anchor.getProtectionDomain().getCodeSource().getLocation().toURI());
-    if (!Files.isDirectory(location)) {
-      throw new IllegalStateException(
-          anchor.getName() + " is not read from a classes directory: " + location);
+    List<String> entries = new ArrayList<>();
+    if (Files.isDirectory(location)) {
+      try (Stream<Path> files = Files.walk(location)) {
+        files
+            .filter(Files::isRegularFile)
+            .map(f -> location.relativize(f).toString().replace(java.io.File.separatorChar, '/'))
+            .forEach(entries::add);
+      }
+    } else {
+      try (JarFile jar = new JarFile(location.toFile())) {
+        jar.stream().map(JarEntry::getName).forEach(entries::add);
+      }
     }
-    return location;
+    return entries.stream()
+        .filter(e -> e.endsWith(".class"))
+        .filter(e -> !e.startsWith("META-INF/"))
+        .filter(e -> !e.endsWith("module-info.class") && !e.endsWith("package-info.class"))
+        .map(e -> e.substring(0, e.length() - ".class".length()).replace('/', '.'))
+        .toList();
   }
 }
