@@ -3,9 +3,9 @@ package eu.wohlben.qits.auth;
 import eu.wohlben.qits.http.ChainContext;
 import jakarta.json.JsonString;
 import java.security.Principal;
-import java.security.SecureRandom;
 import java.util.Collection;
 import java.util.HexFormat;
+import java.util.concurrent.ThreadLocalRandom;
 import org.eclipse.microprofile.jwt.JsonWebToken;
 
 /**
@@ -35,8 +35,6 @@ public final class ChainRule {
   static final String CONTEXT_KIND = "context_kind";
   static final String CREDENTIAL_TYPE = "credential_type";
   static final String DYNAMIC_CLIENT_PREFIX = "dyn-";
-
-  private static final SecureRandom RANDOM = new SecureRandom();
 
   /**
    * The chain a request runs in.
@@ -107,10 +105,17 @@ public final class ChainRule {
     return false;
   }
 
+  /**
+   * A stand-in trace id, drawn per call. Never from a {@code Random} held in a static field: a
+   * service's native build initialises this class at build time, and a {@code Random} or {@code
+   * SecureRandom} instance in the image heap fails the build ({@code ChainNativeSafetyTest}). It
+   * needs no cryptographic strength — a caller cannot choose its own origin anyway — so the
+   * thread's own generator serves.
+   */
   private static String randomTraceId() {
     byte[] bytes = new byte[16];
     do {
-      RANDOM.nextBytes(bytes);
+      ThreadLocalRandom.current().nextBytes(bytes);
     } while (isZero(bytes));
     return HexFormat.of().formatHex(bytes);
   }
