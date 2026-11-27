@@ -678,8 +678,10 @@ one (`SERVICE_ATTRIBUTION`, qits-2693). A browser cannot put either header past 
 `ChainServerFilter` swaps the scope in on the resource method's thread and its response half
 restores it, as `EnvironmentServerFilter` does. `ChainRouteRecorder` is one `router.route()` at order
 -120 — **after** Quarkus authenticates (-200) and before it authorizes (-100), because the rule needs
-the identity; under lazy authentication it resolves the deferred identity, and a failure counts as
-anonymous. It keeps the chain on the routing context (`ChainRouteRecorder.of(rc)`) and runs the rest
+the identity; under lazy authentication it resolves the deferred identity only for a JWT-shaped
+`Authorization: Bearer` that comes with a chain header, and leaves any other request anonymous
+without touching it, since resolving would make lazy authentication proactive and a failed
+resolution ends the request in Quarkus' empty 401 (qits-2748). It keeps the chain on the routing context (`ChainRouteRecorder.of(rc)`) and runs the rest
 of routing inside it, so a synchronous handler reads `ChainContext.current()`; a handler that moves
 to a worker re-establishes `of(rc)` with `with`. Neither ever fails a request.
 
