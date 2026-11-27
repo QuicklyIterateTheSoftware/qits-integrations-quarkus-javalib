@@ -1543,6 +1543,7 @@ anchors.envEntry().ifPresent(e -> env.put(e.getKey(), e.getValue()));
 | `AnchorBundle` | The gate a body passes before it is taken. |
 | `OidcBearerSource` | The bearer: `OidcClients.getClient(<name>)` + `TokensHelper`, bounded wait. This is qits-telemetry-core's class, copied rather than shared so that neither module depends on the other. |
 | `TrustSettings` | The `qits.trust.*` keys, read once at startup. |
+| `PlatformTrust` | Trust in the platform CA for the service itself (qits-2757): the JDK default trust or the live anchors, as an `X509TrustManager`, an `SSLContext` and Vert.x `TrustOptions`. See [platform trust](#platform-trust-in-the-service-itself). |
 
 ## Adoption
 
@@ -1613,6 +1614,38 @@ the failure, and the WARN names both.
 `qits.trust.bearer.enabled=false` sends no header and never touches the oidc client. It is meant for
 a caller that reaches the door without going through the edge.
 
+## Platform trust in the service itself
+
+`TrustAnchors` hands the bundle to containers a service creates. `PlatformTrust` (epic qits-2626,
+qits-2757) makes the service itself trust it, which a native binary otherwise never does: it embeds
+the JDK `cacerts` at build time and ignores `/etc/ssl`, so what `qits-trust-init` writes into a
+container's stores does not reach it.
+
+```java
+@Inject PlatformTrust trust;
+
+HttpClient.newBuilder().sslContext(trust.sslContext())                       // JDK, QitsHttpClients
+new HttpClientOptions().setSsl(true).setVerifyHost(true)
+    .setTrustOptions(trust.trustOptions())                                   // Vert.x
+```
+
+- **What it trusts.** A chain is accepted when the JDK default trust accepts it (the public CAs) or
+  when it chains to an anchor in force. The anchors are `TrustAnchors`' live bundle once a fetch
+  has succeeded, and until then `QITS_TRUST_ANCHORS`, which every creator puts in the container's
+  environment. A bundle that does not parse keeps the anchors held before it.
+- **Rotation needs no restart.** Every full handshake reads the anchors in force, rebuilt only when
+  the PEM changes. A resumed TLS session is not checked again, as with any JSSE trust manager.
+- **Hostnames are still checked.** It is a plain `X509TrustManager`, so JSSE adds endpoint
+  identification whenever the client asks for it. The JDK `HttpClient` always asks; with Vert.x,
+  set `setVerifyHost(true)`.
+- **The JVM default is left alone.** It never calls `SSLContext.setDefault` and never sets
+  `javax.net.ssl.trustStore`. That property would need a file written before start and would freeze
+  trust at start. A service hands this context only to the clients that dial platform-CA endpoints.
+- **`anchorsOnly()`** is the same live bundle without the public CAs. It is for a server that takes
+  client certificates from platform workloads only, such as qits-egress's TLS listener.
+- **Without `TrustAnchors` running** (`qits.trust.enabled=false`, a blank domain), the seed alone
+  decides. Without either, only the public CAs are trusted.
+
 ## Config
 
 | Key | Default | |
@@ -1637,8 +1670,12 @@ a caller that reaches the door without going through the edge.
 - **HTTPS needs native SSL.** As in qits-telemetry-core: `quarkus-oidc` and `quarkus-rest-client`
   enable it, and every creator service has at least one of them. A service with neither sets
   `quarkus.ssl.native=true`.
+- **`PlatformTrust` holds nothing static.** The JDK default trust manager, the anchors' key store
+  and every `SSLContext` are built at runtime, on first use. `ChainNativeSafetyTest` (in
+  qits-auth-core) scans every main class of this module for a static `Random` as well.
 - **Proven where it is adopted.** This repository builds no application. The first creator's native
-  gate proves the image build.
+  gate proves the image build. For `PlatformTrust`, that is the first service that dials a
+  platform-CA endpoint: qits-egress's self-check and qits-edge (epic qits-2626).
 
 ## Tests
 
@@ -1659,6 +1696,15 @@ a caller that reaches the door without going through the edge.
 - `TrustAnchorsTest` boots Quarkus against the fake door and a stub idp. It proves that the startup
   fetch carries the `qits` client's minted token and becomes the env entry.
 - `TrustAnchorsDisabledTest` proves that `enabled=false` asks neither the door nor the idp.
+- `PlatformTrustTest` runs real TLS handshakes against a JDK `HttpsServer` with openssl fixtures
+  (two test CAs and their `localhost` servers, under `platform-trust/`). It covers:
+  - a server signed by an anchor is trusted, and without an anchor it is refused;
+  - the seed is used until the live bundle arrives;
+  - a rotated bundle is trusted by the same context;
+  - the hostname is still checked;
+  - a bundle that does not parse keeps the anchors held;
+  - public roots are still trusted, and `anchorsOnly()` refuses them;
+  - the JVM default context is unchanged.
 
 There is no consumer pact row yet. qits-certificates recorded only the JSON form of `getAnchors`,
 and that form carries no PEM.

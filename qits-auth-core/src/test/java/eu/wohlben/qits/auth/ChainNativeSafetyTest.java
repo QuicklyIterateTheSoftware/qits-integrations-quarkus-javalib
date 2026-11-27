@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import eu.wohlben.qits.http.ChainContext;
+import eu.wohlben.qits.trust.PlatformTrust;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.nio.file.Files;
@@ -23,7 +24,8 @@ import org.junit.jupiter.api.Test;
  * Random/SplittableRandom class in the image heap}). The library's own CI builds no native image,
  * so this is the guard (qits-2698: {@code ChainRule} shipped one in 2026.1126.151431).
  *
- * <p>It reads every main class of qits-auth-core and qits-http-core, not only the chain ones.
+ * <p>It reads every main class of qits-auth-core, qits-http-core and qits-trust-core (qits-2757:
+ * {@code PlatformTrust} ends up in native services), not only the chain ones.
  */
 class ChainNativeSafetyTest {
 
@@ -31,7 +33,7 @@ class ChainNativeSafetyTest {
   void noMainClassHoldsARandomInAStaticField() throws Exception {
     List<String> offenders = new ArrayList<>();
     List<String> scanned = new ArrayList<>();
-    for (Class<?> anchor : List.of(ChainRule.class, ChainContext.class)) {
+    for (Class<?> anchor : List.of(ChainRule.class, ChainContext.class, PlatformTrust.class)) {
       for (String name : classNames(anchor)) {
         Class<?> type = Class.forName(name, false, anchor.getClassLoader());
         scanned.add(name);
@@ -45,6 +47,9 @@ class ChainNativeSafetyTest {
     }
     assertTrue(scanned.contains(ChainRule.class.getName()), "ChainRule was not scanned");
     assertTrue(scanned.contains(ChainContext.class.getName()), "ChainContext was not scanned");
+    assertTrue(scanned.contains(PlatformTrust.class.getName()), "PlatformTrust was not scanned");
+    assertTrue(
+        scanned.contains(WorkloadPrincipal.class.getName()), "WorkloadPrincipal was not scanned");
     assertEquals(List.of(), offenders, "a static Random breaks every consumer's native build");
   }
 
