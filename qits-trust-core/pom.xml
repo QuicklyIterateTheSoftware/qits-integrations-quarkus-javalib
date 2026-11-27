@@ -58,6 +58,13 @@
             <artifactId>quarkus-junit5</artifactId>
             <scope>test</scope>
         </dependency>
+        <dependency>
+            <!-- Tests only: the fake CA parses the hand-made CSR and signs workload certificates
+                 (qits-2758). The main code never needs Bouncy Castle. Version: the Quarkus BOM's. -->
+            <groupId>org.bouncycastle</groupId>
+            <artifactId>bcpkix-jdk18on</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

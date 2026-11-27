@@ -12,7 +12,7 @@ Quarkus glue every qits service needs and no service owns. The reactor is
 | `qits-http-core/` | `eu.wohlben.qits:qits-http-core` | Service-to-service HTTP that says who is calling: `QitsHttpClients.wrap` turns a raw `java.net.http.HttpClient` into one that opens a CLIENT span and sends `traceparent` plus `X-Qits-Caller`; REST clients get the caller header from a filter; receivers record it on the server span as `qits.caller`. |
 | `qits-offline-core/` | `eu.wohlben.qits:qits-offline-core` | The server half of offline-first PWAs, opt-in per operation with `@OfflineCapable`: `Idempotency-Key` writes that run once and replay, record versions on the wire (`ETag`, `If-Match`, 412/428), changed-since reads by transaction id with tombstones, and every refusal as `application/problem+json`. |
 | `qits-telemetry-core/` | `eu.wohlben.qits:qits-telemetry-core` | Telemetry export that carries a bearer: CDI `SpanExporter`/`LogRecordExporter`/`MetricExporter` beans on the upstream OTLP/HTTP builders, whose header supplier attaches the `qits` oidc client's current token on every export. |
-| `qits-trust-core/` | `eu.wohlben.qits:qits-trust-core` | The platform's trust anchors as a bean: `TrustAnchors` fetches qits-certificates' CA bundle in the background with the `qits` oidc client's bearer, revalidates it by ETag, accepts only CA certificates, and hands creators `QITS_TRUST_ANCHORS=<pem>`. |
+| `qits-trust-core/` | `eu.wohlben.qits:qits-trust-core` | The platform's trust anchors as a bean: `TrustAnchors` fetches qits-certificates' CA bundle in the background with the `qits` oidc client's bearer, revalidates it by ETag, accepts only CA certificates, and hands creators `QITS_TRUST_ANCHORS=<pem>`. `PlatformTrust` trusts the platform CA in the service itself, and `WorkloadCertificate` keeps the service's own client certificate (opt-in). |
 | `qits-service-mock/` | `eu.wohlben.qits:qits-service-mock` | Recording mocks of platform services for cross-service integration tests: the generic `MockService` (stub JSON routes, record every request), plus `idp.MockIdp` adding the one thing canned JSON can't fake — key material and RS256 token minting. Test scope for consumers. |
 | `qits-pact-consumer/` | `eu.wohlben.qits:qits-pact-consumer` | The consumer half of the contracts: reads providers' golden masters off the test classpath and turns a (provider state, operation) into a pact row that binds only what the consumer reads. Test scope for consumers. |
 
@@ -1544,6 +1544,7 @@ anchors.envEntry().ifPresent(e -> env.put(e.getKey(), e.getValue()));
 | `OidcBearerSource` | The bearer: `OidcClients.getClient(<name>)` + `TokensHelper`, bounded wait. This is qits-telemetry-core's class, copied rather than shared so that neither module depends on the other. |
 | `TrustSettings` | The `qits.trust.*` keys, read once at startup. |
 | `PlatformTrust` | Trust in the platform CA for the service itself (qits-2757): the JDK default trust or the live anchors, as an `X509TrustManager`, an `SSLContext` and Vert.x `TrustOptions`. See [platform trust](#platform-trust-in-the-service-itself). |
+| `WorkloadCertificate` | The service's own workload client certificate (qits-2758), opt-in: held in memory, renewed in the background, offered as a rotating key manager, an `SSLContext` and Vert.x `KeyCertOptions`. See [the workload certificate](#the-services-workload-certificate). `WorkloadKeeper` (renewal), `WorkloadClient` (one issuance), `WorkloadCsr` (the hand-encoded PKCS#10) and `WorkloadSettings` are its parts. |
 
 ## Adoption
 
@@ -1646,6 +1647,54 @@ new HttpClientOptions().setSsl(true).setVerifyHost(true)
 - **Without `TrustAnchors` running** (`qits.trust.enabled=false`, a blank domain), the seed alone
   decides. Without either, only the public CAs are trusted.
 
+## The service's workload certificate
+
+`WorkloadCertificate` (epic qits-2626, qits-2758) holds a short-lived client certificate for the
+application the service's `qits` oidc client is, from qits-certificates' workload door (qits-2756).
+It lives in **qits-trust-core**, not a module of its own: it needs this module's bearer, HTTP
+client and `PlatformTrust`, and every service that wants it already has them.
+
+```properties
+qits.workload-certificate.enabled=true
+```
+
+```java
+@Inject WorkloadCertificate workload;
+@Inject PlatformTrust trust;
+
+HttpClient.newBuilder().sslContext(workload.sslContext())                    // JDK, mutual TLS
+new HttpClientOptions().setSsl(true).setVerifyHost(true)
+    .setKeyCertOptions(workload.keyCertOptions())
+    .setTrustOptions(trust.trustOptions())                                   // Vert.x client
+new HttpServerOptions().setSsl(true)
+    .setKeyCertOptions(workload.keyCertOptions())                            // a TLS listener
+    .setClientAuth(ClientAuth.REQUEST).setTrustOptions(TrustOptions.wrap(trust.anchorsOnly()))
+workload.current()     // Optional<Current>: certificate, chain, serial, principal, notAfter; no key
+```
+
+- **Opt-in, off by default.** Off, it makes no thread and no request, and the key manager
+  presents nothing.
+- **At boot, without blocking it.** A daemon thread (`qits-workload-certificate`) makes an EC P-256
+  key in memory and POSTs only its CSR to `qits.workload-certificate.url` with the `qits` client's
+  bearer (`qits.trust.bearer.client`, the same `OidcBearerSource` the anchors use). The CA decides
+  the principal from that bearer: `application:<app>`, with the wire alias `<env>-<app>` as a DNS
+  name and EKU serverAuth beside clientAuth, so a TLS listener can serve the same certificate.
+- **Renewal** at 2/3 of the remaining life, ±10% jitter (about 16 h for the CA's 24 h). **Every
+  renewal makes a new key.** A failure retries after `retry` (30s), doubling per failure in a row
+  up to `retry-max` (10m), and **keeps the certificate held until its notAfter**; after that it is
+  dropped and the key manager presents nothing, so a client handshakes without one and falls back
+  to its bearer.
+- **Rotation.** `keyManager()` is one instance that always presents the pair held now (alias
+  `qits-workload`), so every context built on it picks up a renewal on its next full handshake.
+  `sslContext()` bounds resumed client sessions to an hour, which is far inside the renewal, so
+  a session made with an old pair is not resumed for long.
+- **The key never leaves the process.** It is never written to disk, never logged, never in
+  `current()` or any answer. Only the CSR goes out. The answer is checked: its certificate must be
+  for the key that was sent.
+- **Logging.** One INFO per issue (principal, serial, notAfter), one WARN per failure streak (the
+  reason, and whether a certificate is still held), and one INFO when issuance recovers.
+- **Blank `QITS_DOMAIN`.** One INFO, no request, nothing held.
+
 ## Config
 
 | Key | Default | |
@@ -1658,6 +1707,11 @@ new HttpClientOptions().setSsl(true).setVerifyHost(true)
 | `qits.trust.bearer.enabled` | `true` | `false` sends no Authorization header. |
 | `qits.trust.bearer.client` | `qits` | Which `quarkus.oidc-client.<name>` mints the token. |
 | `qits.trust.bearer.timeout` | `5S` | The longest one fetch waits for a token that is not cached. |
+| `qits.workload-certificate.enabled` | `false` | `true` keeps the service's workload certificate. |
+| `qits.workload-certificate.url` | `https://certificates.qits.${QITS_DOMAIN}/certificates/api/workload-certificates` | The workload certificate door. |
+| `qits.workload-certificate.timeout` | `10S` | One issuance's request timeout. |
+| `qits.workload-certificate.retry` | `30S` | The first pause after a failure; it doubles per failure in a row. |
+| `qits.workload-certificate.retry-max` | `10M` | The longest pause after a failure. |
 
 ## Native
 
@@ -1673,6 +1727,10 @@ new HttpClientOptions().setSsl(true).setVerifyHost(true)
 - **`PlatformTrust` holds nothing static.** The JDK default trust manager, the anchors' key store
   and every `SSLContext` are built at runtime, on first use. `ChainNativeSafetyTest` (in
   qits-auth-core) scans every main class of this module for a static `Random` as well.
+- **`WorkloadCertificate` holds its key in memory, never statically.** The key, its
+  `KeyPairGenerator` and the `SecureRandom` it is seeded with are made per attempt at run time; the
+  jitter is `ThreadLocalRandom` at the call. The CSR is DER-encoded by hand, so no consumer needs
+  Bouncy Castle (it is a test dependency here only). `ChainNativeSafetyTest` covers these classes.
 - **Proven where it is adopted.** This repository builds no application. The first creator's native
   gate proves the image build. For `PlatformTrust`, that is the first service that dials a
   platform-CA endpoint: qits-egress's self-check and qits-edge (epic qits-2626).
@@ -1705,6 +1763,20 @@ new HttpClientOptions().setSsl(true).setVerifyHost(true)
   - a bundle that does not parse keeps the anchors held;
   - public roots are still trusted, and `anchorsOnly()` refuses them;
   - the JVM default context is unchanged.
+- The workload certificate (qits-2758), against `TestCa`, a Bouncy Castle stand-in for the door
+  made at run time:
+  - `WorkloadCsrTest`: the hand-encoded CSR parses and verifies, carries the key and nothing else;
+  - `WorkloadKeeperTest`: renewal at 2/3 with ±10% jitter; a new key per renewal; the backoff
+    from 30 s doubling to 10 min, reset by a success; an outage keeps the certificate until its
+    notAfter; one INFO per issue, one WARN per streak, and no key or CSR in any line; a
+    certificate for another key refused; and a real mutual-TLS handshake where the server sees the
+    certificate held now, before and after a renewal;
+  - `WorkloadClientTest`: the bearer and the CSR go out, a 403's reason comes back, no bearer
+    asks nothing, an unreachable door is a reason;
+  - `WorkloadCertificateTest` boots Quarkus opted in against `FakeWorkloadDoor` and its stub idp,
+    and holds the application's certificate within seconds; `WorkloadCertificateOffTest` proves
+    the default asks nothing and presents nothing;
+  - `WorkloadSettingsTest` covers the shipped defaults.
 
 There is no consumer pact row yet. qits-certificates recorded only the JSON form of `getAnchors`,
 and that form carries no PEM.
