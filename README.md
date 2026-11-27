@@ -712,6 +712,7 @@ the claim checks and the gate.
 | `MachineIdentity` | Static, CDI-free reads of a validated token off a `SecurityIdentity`; `actor(JsonWebToken)` names the client an exchanged token was minted for (its `act.sub`). |
 | `MachineAuth` | The `require*` guards, and the rollout gate they sit behind. |
 | `ChainRule`, `ChainServerFilter`, `ChainRouteRecorder` | The inbound half of the call chain: which `ChainContext` (qits-http-core) a request runs in, honouring `X-Qits-Origin-Trace-Id` / `X-Qits-On-Behalf-Of` only from a plain service client. See [the call chain](#the-call-chain-origin-trace-and-on-behalf-of). qits-auth-core depends on qits-http-core for it. |
+| `WorkloadPrincipal` | The workload principal grammar (`application:` / `agent:` / `project:` / `subject:`) shared by qits-egress's grants and the workload certificates. See [workload principals](#workload-principals). |
 
 ## Adoption
 
@@ -921,6 +922,32 @@ service.
 
 Every token carries `qits-platform`, so `require()` means "a token minted for
 this platform"; what the caller may do with it is the claim's business.
+
+
+## Workload principals
+
+`WorkloadPrincipal` (epic qits-2626, qits-2755) is the one copy of the principal
+grammar. qits-certificates issues certificates with it, and qits-egress accepts
+them and keys its grants with it, so the two cannot disagree.
+
+- **`fromClaims(claims, environment)` / `fromToken(jwt, environment)`** map a
+  validated token. A service's own client token (`sub` is `<env>-<application>`,
+  `groups` holds `clients/<sub>` and `qits:system`) is `application:<application>`.
+  Otherwise the token is `agent:<agent>`, keeping its `project`; then
+  `project:<project>`; then `subject:<sub>`. This is the mapping qits-egress had
+  in `identity/Principal.of`, unchanged.
+- **`issuanceRefusal(claims, environment)`** is null when the token may have a
+  workload certificate. It names the reason otherwise: an exchanged token (`act`),
+  a person's token (`credential_type`), a `subject:` principal, or a name that
+  could read two ways. A name must match `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`, so
+  `project:*` is refused.
+- **`uris()`** returns the URI subjectAltNames a certificate carries:
+  `urn:qits:principal:<kind>:<name>`, plus `urn:qits:project:<project>` for an
+  agent.
+- **`fromCertificate(x509)`** reads a client certificate back. It needs EKU
+  clientAuth, exactly one `urn:qits:principal:` URI of a known kind with a fit
+  name, and at most one `urn:qits:project:` URI. Anything else gives null. The
+  subject CN is never read. Chain and validity are the TLS layer's to check.
 
 ---
 
