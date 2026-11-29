@@ -1585,8 +1585,11 @@ A `%dev` profile without a domain needs nothing. It logs one INFO and stays empt
   client is a JDK `HttpClient` wrapped with `QitsHttpClients`, so it carries trace context and
   `X-Qits-Caller` and rides out an edge switchover. It never follows a redirect.
 - **The answer.** A `200` whose body passes `AnchorBundle` is taken, together with its ETag. A
-  `304` means the bundle held is current. **Anything else keeps the bundle held exactly as it
-  was**: another status, a refused body, a connection failure, a timeout.
+  `304` means the bundle held is current. A `401` to a request that carried a bearer is retried
+  **once, in the same poll, with a freshly minted token** (qits-2815), so a token refused at its
+  `exp` or under a key the idp has replaced costs nothing. **Anything else keeps the bundle held
+  exactly as it was**: another status, a refused body, a connection failure, a timeout, a second
+  401.
 - **Validation.** The body must parse with the JDK's `CertificateFactory` as at least one X.509
   certificate, and every certificate in it must be a CA (`basicConstraints` CA:true). A leaf, a mix
   of CAs and a leaf, an error page answered 200, or an empty body are all refused. Containers only
@@ -1607,9 +1610,13 @@ The anchors door is `@PermitAll` in qits-certificates. The service itself is `ex
 though, so **the edge answers 401 to a request without a bearer**. Every fetch therefore carries
 the token of the named oidc client `quarkus.oidc-client.<qits.trust.bearer.client>` (default
 `qits`), which every creator service (qits-deployments, qits-workspaces, qits-ci, qits-agents,
-qits-projects) already configures for its peer calls. Tokens are minted and refreshed by
-`TokensHelper` and cached, and a fetch waits at most `qits.trust.bearer.timeout` for one that is not
-cached. The client is looked up lazily through `OidcClients`, never injected, so a consumer that
+qits-projects) already configures for its peer calls. A token is minted, cached, and renewed **30
+seconds before its `exp`** (or the client's `refresh-token-time-skew`, if longer), and a fetch
+waits at most `qits.trust.bearer.timeout` for one that is not cached. Quarkus' `TokensHelper`,
+which this used before, renews only once `now > exp` in whole seconds, so in the exp second it
+handed out a token every resource server refuses: a ten-minute poll against an idp token of one
+hour landed in that second on every sixth fetch, an hourly 401 (qits-2815). The workload
+certificate door's call (`WorkloadClient`) retries a 401 once with a fresh token too. The client is looked up lazily through `OidcClients`, never injected, so a consumer that
 switches the module or the bearer off does not have to configure a client. A token that cannot be
 minted does not raise an exception. The fetch goes out without a header, the edge's 401 counts as
 the failure, and the WARN names both.

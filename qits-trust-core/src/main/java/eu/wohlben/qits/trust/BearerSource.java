@@ -13,6 +13,15 @@ public interface BearerSource {
   /** The current token, or why there is none. Must return within a bounded time. */
   Lookup lookup();
 
+  /**
+   * A token minted afresh rather than the one held, after a door refused the held one with 401
+   * (qits-2815): an exp the holder misjudged, a key the idp rotated, a revoked grant. Must return
+   * within a bounded time. A source with nothing to refresh answers {@link #lookup()}.
+   */
+  default Lookup refresh() {
+    return lookup();
+  }
+
   /** A token, or the reason there is none. Exactly one of the two is non-null. */
   record Lookup(String token, String reason) {
 

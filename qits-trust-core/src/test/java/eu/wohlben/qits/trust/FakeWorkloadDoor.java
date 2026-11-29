@@ -36,6 +36,9 @@ final class FakeWorkloadDoor implements AutoCloseable {
   volatile Duration life = Duration.ofDays(1);
   volatile int failWith;
 
+  /** An {@code Authorization} value answered 401, as a resource server answers an expired token. */
+  volatile String refused;
+
   private final HttpServer server;
 
   FakeWorkloadDoor() throws Exception {
@@ -75,6 +78,11 @@ final class FakeWorkloadDoor implements AutoCloseable {
             exchange.getRequestHeaders().getFirst("Authorization"),
             exchange.getRequestHeaders().getFirst("Content-Type"),
             csr));
+    String authorization = exchange.getRequestHeaders().getFirst("Authorization");
+    if (refused != null && refused.equals(authorization)) {
+      send(exchange, 401, "{\"error\":\"invalid_token\"}");
+      return;
+    }
     if (failWith != 0) {
       send(exchange, failWith, "{\"error\":\"a person's token\"}");
       return;

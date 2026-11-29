@@ -20,6 +20,10 @@ import org.jboss.logging.Logger;
  *       the bundle currently held.
  *   <li>{@code 200} with a body {@link AnchorBundle} accepts: the new bundle and its ETag.
  *   <li>{@code 304}: the bundle held is current.
+ *   <li>{@code 401} to a request that carried a bearer: the {@link BearerSource} is asked to {@link
+ *       BearerSource#refresh() refresh} and the fetch is sent once more with the new token, in the
+ *       same poll (qits-2815). A token refused at its {@code exp}, or under a key the idp has since
+ *       replaced, is then a DEBUG line, not ten minutes without anchors.
  *   <li>Anything else — another status, a refused body, an exception, a timeout: the bundle held
  *       stays exactly as it was.
  * </ul>
@@ -36,6 +40,9 @@ public final class AnchorPoller {
   private static final Logger LOG = Logger.getLogger(AnchorPoller.class);
 
   public static final String PEM = "application/x-pem-file";
+
+  /** The reason {@link #fetch} gives a 401, which alone earns a retry with a fresh bearer. */
+  private static final String UNAUTHORIZED = "HTTP 401";
 
   /** What is held: the PEM bundle and the ETag it came with (null when the door sent none). */
   record Held(String pem, String etag) {}
@@ -71,14 +78,23 @@ public final class AnchorPoller {
     } catch (RuntimeException e) {
       token = BearerSource.Lookup.none(e.toString());
     }
-    String failure;
-    try {
-      failure = fetch(token);
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      failure = "interrupted";
-    } catch (IOException | RuntimeException e) {
-      failure = e.toString();
+    String failure = attempt(token);
+    if (UNAUTHORIZED.equals(failure) && token.present()) {
+      BearerSource.Lookup fresh;
+      try {
+        fresh = bearer.refresh();
+      } catch (RuntimeException e) {
+        fresh = BearerSource.Lookup.none(e.toString());
+      }
+      if (fresh.present()) {
+        LOG.debugf("Trust anchors from %s refused the bearer held; retrying with a fresh one", url);
+        failure = attempt(fresh);
+        if (UNAUTHORIZED.equals(failure)) {
+          failure = failure + " (a freshly minted bearer was refused too)";
+        }
+      } else {
+        failure = failure + " (no fresh bearer to retry with: " + fresh.reason() + ")";
+      }
     }
     if (failure == null) {
       if (failing) {
@@ -102,6 +118,18 @@ public final class AnchorPoller {
               : "Keeping the bundle fetched before.");
     } else {
       LOG.debugf("Trust anchors from %s still failing: %s", url, failure);
+    }
+  }
+
+  /** One fetch, its exceptions as reasons: null on success, the reason otherwise. */
+  private String attempt(BearerSource.Lookup token) {
+    try {
+      return fetch(token);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return "interrupted";
+    } catch (IOException | RuntimeException e) {
+      return e.toString();
     }
   }
 

@@ -32,6 +32,9 @@ final class FakeCertificates implements AutoCloseable {
   final AtomicInteger minted = new AtomicInteger();
   volatile Answer answer = new Answer(503, "no anchor is loaded\n", null);
 
+  /** An {@code Authorization} value answered 401, as a resource server answers an expired token. */
+  volatile String refused;
+
   private final HttpServer server;
 
   FakeCertificates() {
@@ -76,6 +79,11 @@ final class FakeCertificates implements AutoCloseable {
             exchange.getRequestHeaders().getFirst("Accept"),
             exchange.getRequestHeaders().getFirst("Authorization"),
             ifNoneMatch));
+    if (refused != null && refused.equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
+      exchange.sendResponseHeaders(401, -1);
+      exchange.close();
+      return;
+    }
     Answer current = answer;
     if (current.status() == 200 && current.etag() != null && current.etag().equals(ifNoneMatch)) {
       exchange.getResponseHeaders().add("ETag", current.etag());

@@ -8,6 +8,7 @@ import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -18,9 +19,25 @@ class AnchorPollerTest {
   private final FakeCertificates door = new FakeCertificates();
   private final AtomicReference<BearerSource.Lookup> token =
       new AtomicReference<>(BearerSource.Lookup.of("token-a"));
+  private final AtomicReference<BearerSource.Lookup> refreshed =
+      new AtomicReference<>(BearerSource.Lookup.of("token-b"));
+  private final AtomicInteger refreshes = new AtomicInteger();
+  private final BearerSource source =
+      new BearerSource() {
+        @Override
+        public Lookup lookup() {
+          return token.get();
+        }
+
+        @Override
+        public Lookup refresh() {
+          refreshes.incrementAndGet();
+          token.set(refreshed.get());
+          return token.get();
+        }
+      };
   private final AnchorPoller poller =
-      new AnchorPoller(
-          HttpClient.newHttpClient(), door.url(), token::get, Duration.ofSeconds(5));
+      new AnchorPoller(HttpClient.newHttpClient(), door.url(), source, Duration.ofSeconds(5));
   private final LogCapture log = new LogCapture(AnchorPoller.class);
 
   @AfterEach
@@ -157,5 +174,54 @@ class AnchorPollerTest {
     poller.poll();
     assertEquals(Optional.of(Fixtures.CA_ONE), poller.pem());
     assertNull(door.requests.get(1).ifNoneMatch());
+  }
+
+  @Test
+  void aRefusedBearerIsRefreshedAndTheFetchRetriedInTheSamePoll() {
+    // qits-2815: the held token sent in its exp second, refused by qits-certificates at exp.
+    door.serve(Fixtures.CA_ONE, "\"v1\"");
+    door.refused = "Bearer token-a";
+    poller.poll();
+    assertEquals(Optional.of(Fixtures.CA_ONE), poller.pem());
+    assertEquals(1, refreshes.get());
+    assertEquals(
+        List.of("Bearer token-a", "Bearer token-b"),
+        door.requests.stream().map(FakeCertificates.Request::authorization).toList());
+    assertEquals(List.of(), log.warns(), "a recovered 401 is not an outage");
+
+    poller.poll();
+    assertEquals("Bearer token-b", door.requests.get(2).authorization(), "the fresh one is kept");
+    assertEquals(1, refreshes.get());
+  }
+
+  @Test
+  void aFreshBearerRefusedTooWarnsOnceAndSaysSo() {
+    door.serve(Fixtures.CA_ONE, "\"v1\"");
+    door.fail(401);
+    poller.poll();
+    assertEquals(2, door.requests.size(), "one retry, not a loop");
+    assertEquals(Optional.empty(), poller.pem());
+    String warn = log.warns().getFirst();
+    assertTrue(warn.contains("HTTP 401") && warn.contains("refused too"), warn);
+  }
+
+  @Test
+  void noFreshBearerIsNoRetryAndTheWarnSaysWhy() {
+    door.serve(Fixtures.CA_ONE, "\"v1\"");
+    door.refused = "Bearer token-a";
+    refreshed.set(BearerSource.Lookup.none("idp unreachable"));
+    poller.poll();
+    assertEquals(1, door.requests.size());
+    String warn = log.warns().getFirst();
+    assertTrue(warn.contains("HTTP 401") && warn.contains("idp unreachable"), warn);
+  }
+
+  @Test
+  void aBareRequestRefusedIsNotRetried() {
+    token.set(BearerSource.Lookup.none("no client"));
+    door.fail(401);
+    poller.poll();
+    assertEquals(1, door.requests.size());
+    assertEquals(0, refreshes.get());
   }
 }

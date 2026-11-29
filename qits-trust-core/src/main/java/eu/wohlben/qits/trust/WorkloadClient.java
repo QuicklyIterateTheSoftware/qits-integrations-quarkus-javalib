@@ -56,6 +56,28 @@ final class WorkloadClient implements WorkloadKeeper.Issuer {
     } catch (GeneralSecurityException e) {
       throw new WorkloadKeeper.Refused("the csr could not be signed: " + e);
     }
+    HttpResponse<String> response = send(token, body);
+    if (response.statusCode() == 401) {
+      // The held bearer refused (qits-2815): at its exp, or under a key the idp replaced. Once more
+      // with a freshly minted one before calling the issue refused.
+      BearerSource.Lookup fresh;
+      try {
+        fresh = bearer.refresh();
+      } catch (RuntimeException e) {
+        fresh = BearerSource.Lookup.none(e.toString());
+      }
+      if (fresh.present()) {
+        response = send(fresh, body);
+      }
+    }
+    if (response.statusCode() != 201) {
+      throw new WorkloadKeeper.Refused("HTTP " + response.statusCode() + error(response.body()));
+    }
+    return held(keys, response.body());
+  }
+
+  private HttpResponse<String> send(BearerSource.Lookup token, String body)
+      throws WorkloadKeeper.Refused {
     HttpRequest request =
         HttpRequest.newBuilder(url)
             .timeout(timeout)
@@ -64,19 +86,14 @@ final class WorkloadClient implements WorkloadKeeper.Issuer {
             .header("Authorization", "Bearer " + token.token())
             .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.US_ASCII))
             .build();
-    HttpResponse<String> response;
     try {
-      response = client.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+      return client.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new WorkloadKeeper.Refused("interrupted");
     } catch (IOException | RuntimeException e) {
       throw new WorkloadKeeper.Refused(e.toString());
     }
-    if (response.statusCode() != 201) {
-      throw new WorkloadKeeper.Refused("HTTP " + response.statusCode() + error(response.body()));
-    }
-    return held(keys, response.body());
   }
 
   /** The answer, checked: a chain that parses, whose first certificate is for {@code keys}. */

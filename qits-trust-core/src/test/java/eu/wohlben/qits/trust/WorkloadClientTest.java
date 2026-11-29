@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.net.http.HttpClient;
 import java.security.KeyPair;
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -78,5 +79,41 @@ class WorkloadClientTest {
             WorkloadKeeper.Refused.class,
             () -> client(() -> BearerSource.Lookup.of("tok-1")).issue(TestCa.ec()));
     assertTrue(refused.getMessage().contains("ConnectException"), refused.getMessage());
+  }
+
+  @Test
+  void aRefusedBearerIsRefreshedAndTheIssueRetriedOnce() throws Exception {
+    // qits-2815: the held token refused at its exp; a fresh one is minted and the CSR sent again.
+    door.refused = "Bearer tok-1";
+    AtomicInteger refreshes = new AtomicInteger();
+    BearerSource bearer =
+        new BearerSource() {
+          @Override
+          public Lookup lookup() {
+            return Lookup.of("tok-1");
+          }
+
+          @Override
+          public Lookup refresh() {
+            refreshes.incrementAndGet();
+            return Lookup.of("tok-2");
+          }
+        };
+    WorkloadKeeper.Held held = client(bearer).issue(TestCa.ec());
+    assertEquals(1, refreshes.get());
+    assertEquals(2, door.requests.size());
+    assertEquals("Bearer tok-2", door.requests.get(1).authorization());
+    assertEquals(door.issued.getFirst(), held.chain[0]);
+  }
+
+  @Test
+  void aRefreshThatIsRefusedTooNamesThe401() throws Exception {
+    door.failWith = 401;
+    WorkloadKeeper.Refused refused =
+        assertThrows(
+            WorkloadKeeper.Refused.class,
+            () -> client(() -> BearerSource.Lookup.of("tok-1")).issue(TestCa.ec()));
+    assertTrue(refused.getMessage().startsWith("HTTP 401"), refused.getMessage());
+    assertEquals(2, door.requests.size(), "one retry, not a loop");
   }
 }
