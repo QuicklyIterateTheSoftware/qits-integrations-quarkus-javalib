@@ -35,6 +35,21 @@
         </dependency>
 
         <dependency>
+            <!-- For `@RandomUuid` on the JWT jti, a nonce that must stay random. Zero dependencies
+                 of its own, so it costs a consumer one small jar. -->
+            <groupId>eu.wohlben.qits</groupId>
+            <artifactId>qits-id-core</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <dependency>
+            <!-- This reactor obeys its own rules: ArchRulesTest runs IdRules over this module. -->
+            <groupId>eu.wohlben.qits</groupId>
+            <artifactId>qits-arch-rules</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <!-- The verifier quarkus-oidc itself is built on. The self-test resolving our JWKS and
                  verifying our tokens through jose4j is the interop proof that matters. -->
             <groupId>org.bitbucket.b_c</groupId>

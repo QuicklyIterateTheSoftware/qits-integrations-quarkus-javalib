@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <!-- The platform's one way to mint a new id: `Ids.newId()`, an RFC 9562 version 7 UUID,
+         time-ordered and monotonic within the JVM (qits-2910). Plus `@RandomUuid`, the written
+         opt-out qits-arch-rules' `IdRules` reads for the few values that must stay fully random.
+
+         NO DEPENDENCIES AT ALL, JUnit at test scope aside. No Quarkus, no CDI, no logging: the
+         framework-free consumers take it too (qits-coding-agents, qits-bootstrap-cli,
+         qits-registries-javalib), and an id generator that pinned a framework version would make
+         every one of them a Quarkus consumer for the sake of a static method. Nothing here is a
+         CDI bean, so there is no jandex index either. -->
+    <parent>
+        <groupId>eu.wohlben.qits</groupId>
+        <artifactId>qits-integrations-quarkus</artifactId>
+        <version>2026.1129.90331</version>
+    </parent>
+
+    <artifactId>qits-id-core</artifactId>
+    <packaging>jar</packaging>
+    <name>qits-id-core</name>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <artifactId>maven-compiler-plugin</artifactId>
+            </plugin>
+            <plugin>
+                <artifactId>maven-surefire-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>

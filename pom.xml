@@ -33,6 +33,7 @@
         <module>qits-auth-core</module>
         <module>qits-arch-rules</module>
         <module>qits-db-core</module>
+        <module>qits-id-core</module>
         <module>qits-environment-core</module>
         <module>qits-http-core</module>
         <module>qits-offline-core</module>

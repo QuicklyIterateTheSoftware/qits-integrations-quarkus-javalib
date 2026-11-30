@@ -1,13 +1,14 @@
 # qits-integrations-quarkus-javalib
 
 Quarkus glue every qits service needs and no service owns. The reactor is
-`eu.wohlben.qits:qits-integrations-quarkus`, with ten modules today:
+`eu.wohlben.qits:qits-integrations-quarkus`, with eleven modules today:
 
 | Module | Coordinates | What it is |
 | --- | --- | --- |
 | `qits-auth-core/` | `eu.wohlben.qits:qits-auth-core` | Claim checks for bearer tokens, and the one gate that turns machine enforcement on. A service authenticates only bearers. |
-| `qits-arch-rules/` | `eu.wohlben.qits:qits-arch-rules` | Shared rules: platform conventions a service's own build enforces. The causation-row completeness rules, the HttpClient wrapping rule, the desk-admin parity rule, the test-profile budget, the datasource baseline, provider-state coverage, entity exposure (every domain entity reaches an operation through a DTO, plus the checked-in map that shows how), and the offline conventions for `@OfflineCapable` operations. |
+| `qits-arch-rules/` | `eu.wohlben.qits:qits-arch-rules` | Shared rules: platform conventions a service's own build enforces. The causation-row completeness rules, the HttpClient wrapping rule, the v7 id rule, the desk-admin parity rule, the test-profile budget, the datasource baseline, provider-state coverage, entity exposure (every domain entity reaches an operation through a DTO, plus the checked-in map that shows how), and the offline conventions for `@OfflineCapable` operations. |
 | `qits-db-core/` | `eu.wohlben.qits:qits-db-core` | The database resilience baseline: `PatientPgDriver`, which holds a connection request through a cutover, and `DbRetry` for work that must survive one. Plus the entity-exposure markers `@Technical`, `@Projection` and `@Exposes` that qits-arch-rules' `EntityExposureRules` reads. |
+| `qits-id-core/` | `eu.wohlben.qits:qits-id-core` | New ids: `Ids.newId()` mints an RFC 9562 version 7 UUID, time-ordered and monotonic within the JVM, and `@RandomUuid(reason = …)` declares the few calls to `UUID.randomUUID()` that must stay random. No dependencies at all. |
 | `qits-environment-core/` | `eu.wohlben.qits:qits-environment-core` | The environment tier as an ambient value: `X-Qits-Environment` stamped on every outgoing REST-client request from `qits.environment` (`platform` where a deployment injects none), and `CallerEnvironment` holding the caller's tier for the receiving resource method. |
 | `qits-http-core/` | `eu.wohlben.qits:qits-http-core` | Service-to-service HTTP that says who is calling: `QitsHttpClients.wrap` turns a raw `java.net.http.HttpClient` into one that opens a CLIENT span and sends `traceparent` plus `X-Qits-Caller`; REST clients get the caller header from a filter; receivers record it on the server span as `qits.caller`. |
 | `qits-offline-core/` | `eu.wohlben.qits:qits-offline-core` | The server half of offline-first PWAs, opt-in per operation with `@OfflineCapable`: `Idempotency-Key` writes that run once and replay, record versions on the wire (`ETag`, `If-Match`, 412/428), changed-since reads by transaction id with tombstones, and every refusal as `application/problem+json`. |
@@ -271,6 +272,63 @@ module's test sources is where that surfaces first.
 
 ---
 
+# qits-id-core
+
+## What it is
+
+The platform's one way to mint a new id (qits-2910). `Ids.newId()` returns an RFC 9562 **version 7**
+UUID: the first 48 bits are the creation millisecond, so ids minted later sort later. A B-tree index
+appends instead of scattering inserts across its pages, and an id says roughly when it was made. A
+v4 id from `UUID.randomUUID()` does neither, and qits-arch-rules' `IdRules` keeps it out of new code.
+
+```xml
+<dependency>
+    <groupId>eu.wohlben.qits</groupId>
+    <artifactId>qits-id-core</artifactId>
+    <version>…</version>
+</dependency>
+```
+
+```java
+UUID id = Ids.newId();
+```
+
+**Monotonic within the JVM.** The 12 bits after the version are a counter (RFC 9562 §6.2, method 1),
+seeded at random in `0..0x7FF` on each new millisecond and incremented within it — or when the clock
+steps back. A counter past `0xFFF` moves the timestamp one millisecond ahead. So two ids from one
+JVM always compare `a < b` in minting order, by `UUID.compareTo` and as strings. Across JVMs the
+order is as good as the clocks. The last 62 bits are fresh `SecureRandom` bits on every id, the
+source `UUID.randomUUID()` uses, held in a lazy holder so a native image never bakes one into its
+heap.
+
+**No dependencies at all**: no Quarkus, no CDI, no logging. Framework-free consumers take it too
+(qits-coding-agents, qits-bootstrap-cli, qits-registries-javalib).
+
+## When to keep `UUID.randomUUID()`: `@RandomUuid`
+
+A v7 id is not a secret: its first twelve hex digits are the clock, and the counter after them is
+guessable. Where the value must stay **fully random**, keep `UUID.randomUUID()` and say why on the
+method or constructor that calls it:
+
+```java
+@RandomUuid(reason = "a JWT jti is a nonce")
+private String jti() {
+  return UUID.randomUUID().toString();
+}
+```
+
+| Keep it random for | Because |
+| --- | --- |
+| A secret — a token, a password, a share link | Anything guessable is not a secret. |
+| A nonce — a JWT `jti`, a state or challenge value | It must not be predictable from the one before. |
+| A kept prefix — the first eight characters of a UUID as a short name | A v7 prefix is the clock: ids minted in the same few seconds share it. |
+
+The annotation covers its own method's body and lambdas, not nested or anonymous classes, and a
+field initialiser cannot carry it — move the call into an annotated private method. `CLASS`
+retention: ArchUnit reads it from bytecode, nothing needs it at run time.
+
+---
+
 # qits-arch-rules
 
 One test-scope dependency and a short test class turn the platform's conventions into build
@@ -291,6 +349,7 @@ failures — over the service's bytecode, and over its configuration:
 class ArchRulesTest {
   @ArchTest static final ArchTests CAUSATION = ArchTests.in(CausationRowRules.class);
   @ArchTest static final ArchTests HTTP_CLIENTS = ArchTests.in(HttpClientRules.class);
+  @ArchTest static final ArchTests IDS = ArchTests.in(IdRules.class);
 }
 ```
 
@@ -330,6 +389,28 @@ call site and both repairs. A service that builds no client passes.
 Types matched **by name**, as everywhere here: no dependency on qits-http-core, and the fixture
 mirror (`eu.wohlben.qits.http.QitsHttpClients`, `RawHttpClient`) in this module's test sources is
 where a rename surfaces.
+
+## IdRules
+
+Guards qits-id-core's ids (qits-2910): new ids are UUIDv7, and a `UUID.randomUUID()` is a v4 id that
+scatters B-tree inserts and carries no order. One rule, `newIdsAreVersionSeven`: no code unit may call
+`UUID.randomUUID()` (or reference `UUID::randomUUID`) unless that method or constructor carries
+`@RandomUuid(reason = …)` — the written opt-out for secrets, nonces and kept prefixes. The repair is
+`Ids.newId()`.
+
+Finer than `HttpClientRules` on purpose: the decision belongs to the **code unit**, not the class, so
+one declared secret does not excuse the class's other ids. A lambda or method reference counts as
+the method that holds it — ArchUnit reports a lambda body from its enclosing method — while a nested
+or anonymous class inherits nothing, and a field initialiser cannot carry the annotation at all:
+move the call into an annotated private method. qits-id-core's own package (`eu.wohlben.qits.id`) is
+exempt. A failure names the call site and the repair. A service that mints no UUID passes.
+
+```java
+@ArchTest static final ArchTests IDS = ArchTests.in(IdRules.class);
+```
+
+Types matched **by name**: no dependency on qits-id-core, and the fixture mirror
+(`eu.wohlben.qits.id.Ids`, `RandomUuid`) in this module's test sources is where a rename surfaces.
 
 ## DeskAdminParityRules
 
