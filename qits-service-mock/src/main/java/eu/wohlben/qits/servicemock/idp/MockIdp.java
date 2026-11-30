@@ -1,6 +1,5 @@
 package eu.wohlben.qits.servicemock.idp;
 
-import eu.wohlben.qits.id.RandomUuid;
 import eu.wohlben.qits.servicemock.MockService;
 import java.math.BigInteger;
 import java.security.GeneralSecurityException;
@@ -273,15 +272,10 @@ public final class MockIdp implements AutoCloseable {
       claims.put("groups", groups);
       claims.put("iat", now.getEpochSecond());
       claims.put("exp", now.plus(ttl).getEpochSecond());
-      claims.put("jti", jti());
+      claims.put("jti", UUID.randomUUID().toString());
       claims.putAll(extraClaims);
 
       return Jws.sign(header, claims, signingKey);
-    }
-
-    @RandomUuid(reason = "a JWT jti is a nonce")
-    private String jti() {
-      return UUID.randomUUID().toString();
     }
   }
 }
