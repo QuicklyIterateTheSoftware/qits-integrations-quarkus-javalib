@@ -30,8 +30,11 @@ import java.util.random.RandomGenerator;
  * strings. Across JVMs the order is only as good as the clocks.
  *
  * <p><b>Randomness</b> comes from a {@link SecureRandom}, the source {@link UUID#randomUUID()} uses,
- * held in a lazy holder class: several consumers build native images, and GraalVM refuses a {@code
- * SecureRandom} in the image heap, which a field of this class initialised at class init would be.
+ * one per thread, created on the thread's first id. Several consumers build native images, GraalVM
+ * refuses a {@code SecureRandom} in the image heap, and Quarkus initialises application classes at
+ * image build time — so no static field may hold one, not even in a lazy holder class (qits-2910:
+ * qits-maintenance-service's native build failed on exactly that). A {@link ThreadLocal} is safe:
+ * the image holds the empty {@code ThreadLocal}, never a value.
  */
 public final class Ids {
 
@@ -87,17 +90,16 @@ public final class Ids {
   }
 
   /**
-   * The shared instance's random source. Holds no state itself, so it may sit in an image heap;
-   * the {@link SecureRandom} is created on the first id, at run time.
+   * The shared instance's random source: a {@link SecureRandom} per thread, made at run time on the
+   * thread's first id. Only the empty {@code ThreadLocal} can reach an image heap.
    */
   private static final class LazySecureRandom implements RandomGenerator {
+    private static final ThreadLocal<SecureRandom> PER_THREAD =
+        ThreadLocal.withInitial(SecureRandom::new);
+
     @Override
     public long nextLong() {
-      return Holder.R.nextLong();
+      return PER_THREAD.get().nextLong();
     }
-  }
-
-  private static final class Holder {
-    static final SecureRandom R = new SecureRandom();
   }
 }

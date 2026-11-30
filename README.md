@@ -298,8 +298,9 @@ seeded at random in `0..0x7FF` on each new millisecond and incremented within it
 steps back. A counter past `0xFFF` moves the timestamp one millisecond ahead. So two ids from one
 JVM always compare `a < b` in minting order, by `UUID.compareTo` and as strings. Across JVMs the
 order is as good as the clocks. The last 62 bits are fresh `SecureRandom` bits on every id, the
-source `UUID.randomUUID()` uses, held in a lazy holder so a native image never bakes one into its
-heap.
+source `UUID.randomUUID()` uses, one per thread behind a `ThreadLocal`. Quarkus initialises
+application classes at native-image build time, so a static `SecureRandom`, even in a lazy holder,
+lands in the image heap and fails the native build (it did, in qits-2910's first release).
 
 **No dependencies at all**: no Quarkus, no CDI, no logging. Framework-free consumers take it too
 (qits-coding-agents, qits-bootstrap-cli, qits-registries-javalib).
