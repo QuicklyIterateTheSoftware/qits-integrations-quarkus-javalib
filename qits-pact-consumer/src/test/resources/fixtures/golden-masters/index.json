@@ -172,6 +172,38 @@
       ]
     },
     {
+      "name": "a toggle",
+      "slug": "a-toggle",
+      "params": {},
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getToggleBoolean",
+          "method": "GET",
+          "path": "/fixture/api/toggles/dark-mode",
+          "status": 200,
+          "file": "a-toggle/getToggleBoolean.json",
+          "frozen": { "ids": [], "instants": [], "strings": [], "listFilteredTo": null }
+        },
+        {
+          "operationId": "getToggleCount",
+          "method": "GET",
+          "path": "/fixture/api/toggles/count",
+          "status": 200,
+          "file": "a-toggle/getToggleCount.json",
+          "frozen": { "ids": [], "instants": [], "strings": [], "listFilteredTo": null }
+        },
+        {
+          "operationId": "getToggleName",
+          "method": "GET",
+          "path": "/fixture/api/toggles/name",
+          "status": 200,
+          "file": "a-toggle/getToggleName.json",
+          "frozen": { "ids": [], "instants": [], "strings": [], "listFilteredTo": null }
+        }
+      ]
+    },
+    {
       "name": "an event feed",
       "slug": "an-event-feed",
       "params": { "projectId": "00000000-0000-4000-8000-000000000031", "repositoryName": "fixture-repo" },

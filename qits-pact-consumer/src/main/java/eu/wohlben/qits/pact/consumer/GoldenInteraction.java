@@ -20,7 +20,8 @@ import java.util.Objects;
  *     are dot-separated; {@code []} after a key steps into the elements of an array; {@code
  *     entries[]} alone reads the elements without their fields; a leading {@code []} steps into a
  *     top-level array; {@code {param}} in a key is the state's frozen example. JSONPath spelling
- *     ({@code $.pins[*].image}) is read the same way, and {@code $} alone is the whole body.
+ *     ({@code $.pins[*].image}) is read the same way, and {@code $} alone is the whole body —
+ *     including a bare scalar, when the recording's body is not an object or an array at all.
  *     Empty: the consumer reads the status only, and the pact has no body.
  * @param requestHeaders headers the consumer sends that the recording does not hold, such as
  *     {@code Authorization}. A {@code {param}} in a value is a provider-state expression, so the
@@ -34,7 +35,8 @@ import java.util.Objects;
  * @param exact leaves whose recorded value the pact binds exactly, with no matching rule ({@code
  *     issuer}, {@code error}). Same path spelling as {@code consumes}; each must lie at or beneath
  *     a consumed path, and must not cross an array or a keyed object, where one recorded value
- *     cannot stand for every element.
+ *     cannot stand for every element. {@code $} is itself such a leaf when the recorded body is a
+ *     bare scalar and {@code consumes} named {@code $}: the whole body bound exactly.
  */
 public record GoldenInteraction(
     Trigger trigger,
@@ -60,12 +62,14 @@ public record GoldenInteraction(
     }
   }
 
-  /** Refuses an exact path that is not a single leaf at or beneath a consumed path. */
+  /**
+   * Refuses an exact path that is not a single leaf at or beneath a consumed path. {@code $}
+   * (an empty walk) is such a leaf too, but only when {@code consumes} itself names {@code $} —
+   * whether the recorded body actually turns out to be a scalar is settled later, against the
+   * recording, by {@link PactBodies#responseBody}.
+   */
   private static void requireExactConsumed(String path, List<String> consumes) {
     List<String> walk = PactBodies.steps(path);
-    if (walk.isEmpty()) {
-      throw new IllegalArgumentException("exact '" + path + "' names the whole body; exact binds one value");
-    }
     if (walk.contains("[]") || walk.contains("*")) {
       throw new IllegalArgumentException("exact '" + path
           + "' crosses an array or a keyed object, where one recorded value cannot stand for every element");

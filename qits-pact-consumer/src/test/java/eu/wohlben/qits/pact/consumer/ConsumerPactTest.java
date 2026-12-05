@@ -413,6 +413,62 @@ class ConsumerPactTest {
     assertEquals("number", rules.path("$.count").path("matchers").get(0).path("match").asText(), rules.toString());
   }
 
+  /**
+   * A body that is itself a scalar — qits-toggles' {@code getToggleBoolean} answers a bare {@code
+   * false} (qits-3173) — is matched by type at the root, the same as any other leaf.
+   */
+  @Test
+  void aBareScalarBodyIsMatchedByTypeAtTheRoot() {
+    record Row(GoldenInteraction row, Object value) {}
+    for (var r : List.of(
+        new Row(GoldenInteraction.of(Trigger.operation("readToggle"), "a toggle", "getToggleBoolean").consumes("$"), false),
+        new Row(GoldenInteraction.of(Trigger.operation("readToggle"), "a toggle", "getToggleCount").consumes("$"), 3),
+        new Row(GoldenInteraction.of(Trigger.operation("readToggle"), "a toggle", "getToggleName").consumes("$"), "beta"))) {
+      JsonNode response = interaction(r.row()).path("response");
+      JsonNode body = response.path("body").path("content");
+      assertEquals(MAPPER.valueToTree(r.value()), body, r.row().operationId());
+      JsonNode rules = response.path("matchingRules").path("body");
+      assertEquals("type", rules.path("$").path("matchers").get(0).path("match").asText(), rules.toString());
+      assertTrue(response.path("headers").path("Content-Type").toString().contains("application/json"), response.toString());
+    }
+  }
+
+  /** {@code exact("$")} binds the whole scalar body with no matching rule: the verifier compares it as equal. */
+  @Test
+  void exactOnTheRootBindsTheWholeScalarBody() {
+    var row = GoldenInteraction.of(Trigger.operation("readToggle"), "a toggle", "getToggleBoolean")
+        .consumes("$").exact("$");
+    JsonNode response = interaction(row).path("response");
+    assertEquals(false, response.path("body").path("content").asBoolean());
+    assertFalse(response.path("matchingRules").path("body").has("$"), response.toString());
+
+    var expected = ConsumerPact.of(CONSUMER, FIXTURE, row).pact(List.of(row))
+        .getInteractions().get(0).asSynchronousRequestResponse().getResponse();
+    assertTrue(ResponseMatching.responseMismatches(expected, answer("false")).isEmpty());
+    String refused = ResponseMatching.responseMismatches(expected, answer("true"))
+        .stream().map(Mismatch::description).toList().toString();
+    assertTrue(refused.contains("true"), refused);
+  }
+
+  /** A mock-server run of a bare-scalar row refuses an answer of the wrong type. */
+  @Test
+  void aBareScalarRowRunsAgainstAMockServerAndRefusesTheWrongType() {
+    var row = GoldenInteraction.of(Trigger.operation("readToggle"), "a toggle", "getToggleBoolean").consumes("$");
+    ConsumerPact pact = ConsumerPact.of(CONSUMER, FIXTURE, row);
+    pact.run(row, (url, recorded) -> {
+      java.net.http.HttpResponse<String> response = HTTP.send(
+          HttpRequest.newBuilder(URI.create(url + recorded.examplePath())).build(),
+          java.net.http.HttpResponse.BodyHandlers.ofString());
+      assertEquals(200, response.statusCode());
+      assertEquals("false", response.body());
+    });
+
+    var expected = pact.pact(List.of(row)).getInteractions().get(0).asSynchronousRequestResponse().getResponse();
+    var refused = ResponseMatching.responseMismatches(expected, answer("\"not a boolean\""))
+        .stream().map(Mismatch::description).toList();
+    assertFalse(refused.isEmpty());
+  }
+
   private static HttpResponse answer(String json) {
     return new HttpResponse(200, Map.of("Content-Type", List.of("application/json")),
         OptionalBody.body(json, ContentType.getJSON()));

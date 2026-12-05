@@ -48,6 +48,11 @@ import java.util.regex.Pattern;
  * leaf named in {@link GoldenInteraction#exact} is the recorded value with no matching rule, so the
  * verifier compares it as equal.
  *
+ * <p><b>{@code $} binds the whole body</b>, including a bare scalar: a provider that answers a
+ * plain {@code true}, {@code 3} or {@code "beta"} with no enclosing object or array is matched by
+ * type at the root the same way a leaf is anywhere else, or bound exactly with no matching rule
+ * when {@link GoldenInteraction#exact} names {@code $} too.
+ *
  * <p><b>A request body is the recorded one, exactly.</b> A value recorded as {@code "{param}"} is
  * the state's example here and a provider-state expression for the verifier. A member name
  * recorded that way is the example only: pact-jvm 4.6 generates values, never keys.
@@ -218,7 +223,8 @@ final class PactBodies {
 
   /**
    * The answer's body as a matcher tree: {@code recorded} (already cut to what is consumed), an
-   * object or a top-level array.
+   * object, a top-level array, or a bare scalar when {@code consumes} named only {@code $} — the
+   * whole body is that one value, matched by type at the root.
    */
   static DslPart responseBody(Operation op, JsonNode recorded, List<String> anyLength) {
     return responseBody(op, recorded, anyLength, List.of());
@@ -226,7 +232,8 @@ final class PactBodies {
 
   /**
    * {@link #responseBody(Operation, JsonNode, List)}, the leaves at {@code exact} bound to their
-   * recorded value with no matching rule.
+   * recorded value with no matching rule — including the root itself, when {@code exact} names
+   * {@code $} and the body is a bare scalar.
    */
   static DslPart responseBody(Operation op, JsonNode recorded, List<String> anyLength, List<String> exact) {
     List<Pattern> patterns = anyLength.stream().map(PactBodies::pattern).toList();
@@ -258,13 +265,26 @@ final class PactBodies {
       }
       return root;
     }
+    // A bare scalar body (qits-3173): not null, not missing — those stay refused below, with a
+    // clear message, the same as any other shape this method cannot express.
+    if (recorded.isValueNode() && !recorded.isNull() && !recorded.isMissingNode()) {
+      if (exactPaths.contains("$")) {
+        PactDslJsonRootValue bound = new PactDslJsonRootValue();
+        bound.setValue(scalar(recorded));
+        return bound;
+      }
+      if (!exactPaths.isEmpty()) {
+        throw unsupported(op, "$", "exact naming " + exactPaths + " beneath a scalar body, which has no paths beneath it");
+      }
+      return rootLeaf(Shape.of(recorded), "$", op);
+    }
     if (!exactPaths.isEmpty()) {
       throw unsupported(op, "$", "an array with exact values beneath it");
     }
     if (recorded.isArray()) {
       return rootArray(Shape.of(recorded), ctx);
     }
-    throw unsupported(op, "$", "a " + recorded.getNodeType() + " body; only an object or an array is");
+    throw unsupported(op, "$", "a " + recorded.getNodeType() + " body; only an object, an array or a scalar is");
   }
 
   /** {@code steps} as the internal path the builder walks: {@code $.a.b}, {@code $.a[*].b}. */
@@ -570,7 +590,7 @@ final class PactBodies {
     if (example.isBoolean()) {
       return PactDslJsonRootValue.booleanType(example.asBoolean());
     }
-    throw unsupported(op, path, "a " + example.getNodeType() + " array element");
+    throw unsupported(op, path, "a " + example.getNodeType() + (path.equals("$") ? " body" : " array element"));
   }
 
   private static Object scalar(JsonNode example) {
