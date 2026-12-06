@@ -1,0 +1,71 @@
+package eu.wohlben.qits.ingress;
+
+import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.HttpHeaders;
+import jakarta.ws.rs.core.MediaType;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The sample service the suites drive. It checks nothing itself and echoes what reached it, so a
+ * test reads exactly what the gate let through.
+ */
+@Path("/")
+public class SampleResource {
+
+  static final List<String> ECHOED =
+      List.of(
+          "authorization",
+          "x-qits-caller",
+          "x-qits-causation-id",
+          "x-qits-user",
+          "x-forwarded-host",
+          "cookie");
+
+  @GET
+  @Path("api/echo")
+  @Produces(MediaType.APPLICATION_JSON)
+  public Map<String, String> echo(@Context HttpHeaders headers) {
+    return echoed(headers, null);
+  }
+
+  @POST
+  @Path("api/echo")
+  @Consumes(MediaType.TEXT_PLAIN)
+  @Produces(MediaType.APPLICATION_JSON)
+  public Map<String, String> echoBody(String body, @Context HttpHeaders headers) {
+    return echoed(headers, body);
+  }
+
+  @GET
+  @Path("public/ping")
+  @Produces(MediaType.TEXT_PLAIN)
+  public String ping() {
+    return "pong";
+  }
+
+  @GET
+  @Path("pages/home")
+  @Produces(MediaType.TEXT_HTML)
+  public String home() {
+    return "<h1>home</h1>";
+  }
+
+  private static Map<String, String> echoed(HttpHeaders headers, String body) {
+    Map<String, String> out = new LinkedHashMap<>();
+    for (String name : ECHOED) {
+      String value = headers.getHeaderString(name);
+      out.put(name, value == null ? "-" : value);
+    }
+    if (body != null) {
+      out.put("body", body);
+    }
+    return out;
+  }
+}

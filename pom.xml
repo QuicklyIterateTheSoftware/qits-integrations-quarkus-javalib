@@ -39,6 +39,7 @@
         <module>qits-offline-core</module>
         <module>qits-telemetry-core</module>
         <module>qits-trust-core</module>
+        <module>qits-ingress-core</module>
         <module>qits-service-mock</module>
         <module>qits-pact-consumer</module>
     </modules>

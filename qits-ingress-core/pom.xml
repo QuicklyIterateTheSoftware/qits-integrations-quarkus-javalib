@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <!-- A service's own front door (qits-3260): TLS on 443 from the platform certificate, the
+         credential normaliser, default deny, the docker /token realm, the browser session gate,
+         CORS, the WebSocket bearer subprotocol, the X-Qits-* strip and 421 for a foreign Host. The
+         rules are ported from qits-edge-service, so a service that goes `ingress: direct` behaves
+         the way the edge did in front of it.
+
+         EVERYTHING IS OFF until the service turns it on. Adding this jar alone changes nothing.
+
+         It does NOT depend on quarkus-oidc. qits-idp adopts this module for TLS and CORS and has no
+         oidc tenant, and the gate checks JWTs itself (offline, against idp's published keys), so
+         it holds even where a service keeps its oidc tenant off. -->
+    <parent>
+        <groupId>eu.wohlben.qits</groupId>
+        <artifactId>qits-integrations-quarkus</artifactId>
+        <version>2026.1205.2328</version>
+    </parent>
+
+    <artifactId>qits-ingress-core</artifactId>
+    <packaging>jar</packaging>
+    <name>qits-ingress-core</name>
+
+    <dependencies>
+        <dependency>
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-arc</artifactId>
+        </dependency>
+        <dependency>
+            <!-- The Router, the Vert.x HTTP client for idp, and the HTTP server whose TLS this
+                 module configures. -->
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-vertx-http</artifactId>
+        </dependency>
+        <dependency>
+            <!-- KeyStoreProvider and TlsConfigurationRegistry: the named TLS configuration
+                 `qits-wildcard` and its reload. Already on the path through vertx-http; named
+                 because this module uses its API directly. -->
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-tls-registry</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-junit5</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <!-- The sample service the suites drive: a few REST endpoints behind the gate. -->
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-rest-jackson</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.rest-assured</groupId>
+            <artifactId>rest-assured</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <!-- The mock idp: keys, discovery, minted tokens and stubbed idp APIs. There is no
+                 bypass mode; every auth test runs against it. -->
+            <groupId>eu.wohlben.qits</groupId>
+            <artifactId>qits-service-mock</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <!-- Tests only: certificates for the TLS listener and the swap without restart. The
+                 version is the Quarkus BOM's. -->
+            <groupId>org.bouncycastle</groupId>
+            <artifactId>bcpkix-jdk18on</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <artifactId>maven-compiler-plugin</artifactId>
+            </plugin>
+            <plugin>
+                <artifactId>maven-surefire-plugin</artifactId>
+            </plugin>
+            <plugin>
+                <!-- A consuming app needs an index of this jar's beans, or the jar is inert. -->
+                <groupId>io.smallrye</groupId>
+                <artifactId>jandex-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>
