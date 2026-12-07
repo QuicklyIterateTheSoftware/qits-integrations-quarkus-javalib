@@ -33,7 +33,9 @@ public class SeparateListenerResource implements QuarkusTestResourceLifecycleMan
         "QITS_DOMAIN", TlsProfile.DOMAIN,
         "qits.ingress.tls.separate-port", "0",
         prefix + "cert", own.cert.toString(),
-        prefix + "key", own.key.toString());
+        prefix + "key", own.key.toString(),
+        // Read only where the own port asks for a client certificate (SeparateListenerIsolationTest).
+        "quarkus.tls." + SeparateListenerProfile.OWN_TLS + ".trust-store.pem.certs", own.cert.toString());
   }
 
   @Override

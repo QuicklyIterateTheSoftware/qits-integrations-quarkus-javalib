@@ -1979,10 +1979,19 @@ endpoints as the other ports. It follows a renewal in place. `DirectIngress` set
 separate listener only, so the service's own TLS port keeps answering its own names (a wire alias).
 The gate still holds on every port, health and the anonymous paths open.
 
-The separate listener is no softer than the HTTP server's own TLS port. Its options are the ones
-Quarkus builds for that port from `quarkus.http.*` (idle timeout, header and initial-line limits,
-HTTP/2 settings, compression, ALPN), with only the key and certificate swapped and no client
-certificate asked. `quarkus.http.limits.max-connections` caps its connections, counted on this
+The separate listener is no softer than the HTTP server's own TLS port, and shares nothing of its
+TLS. Its options are built on a clean object from the common part Quarkus gives its own ports from
+`quarkus.http.*` (idle timeout, header and initial-line limits, HTTP/2 settings, compression,
+ALPN), then the `qits-wildcard` TLS configuration alone: no client certificate, no trust store, and
+that configuration's cipher suites and protocols, never those of the service's own TLS
+configuration.
+
+`quarkus.http.proxy.*` on a direct listener: callers connect themselves, so nothing in front of
+the listener vouches for a PROXY header or an `X-Forwarded-*` header; either would be the caller's
+own claim about its address or host. The separate listener never speaks the PROXY protocol, even
+with `quarkus.http.proxy.use-proxy-protocol=true`. Forwarded headers are read by Quarkus' root
+handler for every port, which is why the service refuses to start with direct ingress and
+`quarkus.http.proxy.proxy-address-forwarding` on (see "Config"). `quarkus.http.limits.max-connections` caps its connections, counted on this
 listener alone. The body size limit and the gate sit on the router, so they hold here as on every
 port. Supported WebSocket subprotocols are read from
 `quarkus.websockets-next.server.supported-subprotocols`. To tell on which port a request arrived,

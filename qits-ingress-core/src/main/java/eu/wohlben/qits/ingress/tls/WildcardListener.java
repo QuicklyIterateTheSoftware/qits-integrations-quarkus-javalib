@@ -3,7 +3,6 @@ package eu.wohlben.qits.ingress.tls;
 import eu.wohlben.qits.ingress.DirectIngress;
 import eu.wohlben.qits.ingress.IngressConfig;
 import io.quarkus.runtime.StartupEvent;
-import io.quarkus.runtime.LaunchMode;
 import io.quarkus.vertx.http.runtime.VertxHttpBuildTimeConfig;
 import io.quarkus.vertx.http.runtime.VertxHttpConfig;
 import io.quarkus.vertx.http.runtime.options.HttpServerOptionsUtils;
@@ -46,12 +45,15 @@ import org.jboss.logging.Logger;
  * <p>Nothing happens unless direct ingress is on and the service opted in. Then 421 is checked on
  * this listener only ({@link #arrivedHere}); the service's own TLS port is not a wildcard name's.
  *
- * <p><b>It is no softer than the HTTP server's own TLS port.</b> Its options are the ones Quarkus
- * builds for that port from {@code quarkus.http.*} (idle timeout, header and initial-line limits,
- * HTTP/2 settings, compression, ALPN), with only the key and certificate swapped, and no client
- * certificate asked; {@code quarkus.http.limits.max-connections} caps its connections, counted on
- * this listener. The body size limit and the gate are on the router, so they hold here as on every
- * port.
+ * <p><b>It is no softer than the HTTP server's own TLS port, and shares nothing of its TLS.</b>
+ * Its options are built on a clean object from the common part Quarkus gives its own ports from
+ * {@code quarkus.http.*} (idle timeout, header and initial-line limits, HTTP/2 settings,
+ * compression, ALPN), then the TLS configuration {@value WildcardTls#NAME} alone: no client
+ * certificate, no trust store, and that configuration's suites and protocols, never the service's.
+ * The PROXY protocol is off whatever {@code quarkus.http.proxy.use-proxy-protocol} says: callers
+ * connect directly, so the header would be a caller's own claim about its address. {@code
+ * quarkus.http.limits.max-connections} caps its connections, counted on this listener. The body
+ * size limit and the gate are on the router, so they hold here as on every port.
  */
 @ApplicationScoped
 public class WildcardListener {
@@ -129,11 +131,11 @@ public class WildcardListener {
   }
 
   /**
-   * The options of the HTTP server's own TLS listener, as Quarkus builds them from {@code
-   * quarkus.http.*} (idle timeout, header, initial-line, chunk and form limits, HTTP/2 settings,
-   * compression, ALPN), with the TLS configuration {@value WildcardTls#NAME} swapped in and no client
-   * certificate asked. A service without a TLS port of its own gets the same common options built
-   * from the same configuration.
+   * The common options Quarkus gives its own ports from {@code quarkus.http.*} (idle timeout,
+   * header, initial-line, chunk and form limits, HTTP/2 settings, compression, ALPN), on a clean
+   * object, with the TLS configuration {@value WildcardTls#NAME} and nothing of the service's own
+   * TLS configuration: no client certificate asked, no trust store, its own suites and protocols.
+   * The PROXY protocol is off.
    */
   HttpServerOptions options(TlsConfiguration tls) throws Exception {
     VertxHttpConfig http = httpConfig();
@@ -143,24 +145,24 @@ public class WildcardListener {
         config
             .getOptionalValues("quarkus.websockets-next.server.supported-subprotocols", String.class)
             .orElse(List.of());
-    HttpServerOptions options =
-        HttpServerOptionsUtils.createSslOptions(
-            build, http, LaunchMode.current(), subprotocols, registry);
-    if (options == null) {
-      options = new HttpServerOptions();
-      boolean alpn = http.http2() && JdkSSLEngineOptions.isAlpnAvailable();
-      options.setUseAlpn(alpn);
-      if (alpn) {
-        options.setAlpnVersions(List.of(HttpVersion.HTTP_2, HttpVersion.HTTP_1_1));
-      }
-      options.setIdleTimeout((int) http.idleTimeout().toMillis());
-      options.setIdleTimeoutUnit(TimeUnit.MILLISECONDS);
-      HttpServerOptionsUtils.applyCommonOptions(options, build, http, subprotocols);
+    // A clean object: the common, non-TLS part of the HTTP server's options, built from the same
+    // configuration, and then the wildcard configuration alone. Nothing of the service's own TLS
+    // configuration (key, trust store, client auth, cipher suites, SNI) is carried over.
+    HttpServerOptions options = new HttpServerOptions();
+    boolean alpn = http.http2() && JdkSSLEngineOptions.isAlpnAvailable();
+    options.setUseAlpn(alpn);
+    if (alpn) {
+      options.setAlpnVersions(List.of(HttpVersion.HTTP_2, HttpVersion.HTTP_1_1));
     }
+    options.setIdleTimeout((int) http.idleTimeout().toMillis());
+    options.setIdleTimeoutUnit(TimeUnit.MILLISECONDS);
+    HttpServerOptionsUtils.applyCommonOptions(options, build, http, subprotocols);
     HttpServerOptionsUtils.applyTlsConfigurationToHttpServerOptions(tls, options);
     options.setSsl(true);
     options.setClientAuth(ClientAuth.NONE);
-    options.setTrustOptions(null);
+    // Direct ingress: callers connect themselves, so a PROXY header would be a caller's claim
+    // about its own address. Never accepted here, whatever quarkus.http.proxy.* says.
+    options.setUseProxyProtocol(false);
     options.setPort(ingress.tls().separatePort());
     return options;
   }
