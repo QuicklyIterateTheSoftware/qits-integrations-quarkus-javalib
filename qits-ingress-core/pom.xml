@@ -58,6 +58,18 @@
             <scope>test</scope>
         </dependency>
         <dependency>
+            <!-- The WebSocket suite: a websockets-next endpoint judged by a quarkus-oidc tenant, as
+                 in the services that adopt this module. Off in every other suite. -->
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-oidc</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-websockets-next</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <groupId>io.rest-assured</groupId>
             <artifactId>rest-assured</artifactId>
             <scope>test</scope>

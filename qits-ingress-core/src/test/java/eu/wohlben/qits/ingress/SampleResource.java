@@ -58,6 +58,18 @@ public class SampleResource {
     return "pong";
   }
 
+  /** The length and SHA-256 of the body that arrived: proves a held body is whole. */
+  @POST
+  @Path("api/digest")
+  @Consumes(MediaType.APPLICATION_OCTET_STREAM)
+  @Produces(MediaType.TEXT_PLAIN)
+  public String digest(byte[] body) throws java.security.NoSuchAlgorithmException {
+    return body.length
+        + ":"
+        + java.util.HexFormat.of()
+            .formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(body));
+  }
+
   @GET
   @Path("pages/home")
   @Produces(MediaType.TEXT_HTML)

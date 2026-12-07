@@ -2030,6 +2030,14 @@ exception is an npm scoped name as a whole path segment, `@scope%2fname`, which 
 a scoped packument: it passes the 400 but never matches an anonymous or session path, so it always
 needs a credential.
 
+The gate hands a request on exactly as paused as Quarkus received it. Quarkus resumes a request
+only when a handler reads its body, so a body and a WebSocket upgrade wait while the gate asks idp
+and while the service's own oidc tenant fetches idp's keys. Up to 2026.1207.121659 the gate resumed
+every request it passed: while the tenant fetched keys (the first bearer after a start, or after a
+key rotation, with `quarkus.oidc.jwks.resolve-early=false`), a WebSocket upgrade failed with
+"Request has already been read" and got no answer, and a request body was lost, so the request hung.
+`UpgradeColdTenantTest` proves both, on both ports and for every credential form.
+
 The gate can also be turned on without TLS, with `qits.ingress.auth.enabled=true` in
 `application.properties`. It then holds behind the edge too.
 

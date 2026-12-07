@@ -225,7 +225,6 @@ public class IngressFilter {
       return;
     }
     Future<Sessions.Session> introspected = sessions.introspect(cookie);
-    holdBody(request, introspected);
     introspected
         .onSuccess(
             session -> {
@@ -248,7 +247,6 @@ public class IngressFilter {
     // it stood for: only a JWT the caller itself presented can make it a service bearer.
     String presented = request.getHeader(HttpHeaders.AUTHORIZATION);
     Future<String> checked = credentials.check(request);
-    holdBody(request, checked);
     checked
         .onSuccess(
             rejection -> {
@@ -294,14 +292,17 @@ public class IngressFilter {
     return Sessions.admitsOrigin(page, idp.domain());
   }
 
-  /** The answer comes from idp over a socket: hold the body until the request goes on. */
-  private static void holdBody(HttpServerRequest request, Future<?> pending) {
-    if (!pending.isComplete()) {
-      request.pause();
-    }
-  }
-
-  /** On to the service, with the reserved namespace cleaned. */
+  /**
+   * On to the service, with the reserved namespace cleaned.
+   *
+   * <p>The request is handed on exactly as paused as it arrived. Quarkus pauses every request when
+   * it arrives and resumes it only when a handler reads the body ({@code ResumingRequestWrapper}),
+   * so a body waits while this gate asks idp, and while the service's own oidc tenant fetches idp's
+   * keys after it. This gate must never call {@code pause()} or {@code resume()} on a request it
+   * passes: {@code resume()} lets Vert.x read the request to its end with nobody listening, so a
+   * body is lost and a WebSocket upgrade fails with "Request has already been read"; {@code
+   * pause()} alone turns off Quarkus' resume-on-read for the rest of the request.
+   */
   private static void pass(RoutingContext rc, boolean serviceBearer) {
     HttpServerRequest request = rc.request();
     ReservedHeaders.apply(
@@ -309,7 +310,6 @@ public class IngressFilter {
         ReservedHeaders.callerOrigin(
             request.getHeader(HttpHeaders.ORIGIN), request.getHeader(HttpHeaders.REFERER)),
         serviceBearer);
-    request.resume();
     rc.next();
   }
 

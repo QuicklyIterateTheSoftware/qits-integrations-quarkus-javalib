@@ -17,12 +17,12 @@ public class SampleSocket implements HttpServerOptionsCustomizer {
   /** The endpoint lists {@code qits.bearer}, as the README asks of every adopter. */
   @Override
   public void customizeHttpServer(HttpServerOptions options) {
-    options.setWebSocketSubProtocols(List.of("qits.bearer"));
+    options.setWebSocketSubProtocols(new java.util.ArrayList<>(List.of("qits.bearer")));
   }
 
   @Override
   public void customizeHttpsServer(HttpServerOptions options) {
-    options.setWebSocketSubProtocols(List.of("qits.bearer"));
+    options.setWebSocketSubProtocols(new java.util.ArrayList<>(List.of("qits.bearer")));
   }
 
   void register(@Observes Router router) {
