@@ -81,11 +81,13 @@ public class IngressFilter {
       return;
     }
     router.route().order(ROUTE_ORDER).handler(this::handle);
+    boolean auth = config.auth().enabled();
     LOG.infof(
-        "ingress: gate %s, docker realm %s, session paths %s, anonymous %s, CORS %s, hosts %s",
-        config.auth().enabled() ? "on" : "off",
-        config.dockerRealm() ? "on" : "off",
-        sessionPaths,
+        "ingress: TLS %s, gate %s, docker realm %s, session paths %s, anonymous %s, CORS %s, hosts %s",
+        direct() ? "on" : "off",
+        auth ? "on" : "off",
+        auth && config.dockerRealm() ? "on" : "off",
+        auth ? sessionPaths : List.of(),
         anonymous,
         config.cors().enabled() ? "on" : "off",
         config.hosts().orElse(List.of()));
@@ -95,21 +97,18 @@ public class IngressFilter {
   void validate() {
     List<String> problems = new ArrayList<>();
     boolean auth = config.auth().enabled();
-    if (config.dockerRealm() && !auth) {
-      problems.add("qits.ingress.docker-realm needs qits.ingress.auth.enabled=true");
-    }
-    if (!sessionPaths.isEmpty() && !auth) {
-      problems.add("qits.ingress.session-paths needs qits.ingress.auth.enabled=true");
-    }
+    // The realm and the session paths are declared once in application.properties and act only
+    // while the gate is on, so a service behind the edge (gate off) starts with them declared.
+    boolean sessions = auth && !sessionPaths.isEmpty();
     if (auth && (idp.issuers().isEmpty() || idp.dialBase() == null)) {
       problems.add(
           "qits.ingress.auth.enabled needs QITS_DOMAIN (or qits.ingress.idp.url and"
               + " qits.ingress.idp.issuer) to find idp");
     }
-    if (!sessionPaths.isEmpty() && idp.domain().isEmpty()) {
+    if (sessions && idp.domain().isEmpty()) {
       problems.add("qits.ingress.session-paths needs QITS_DOMAIN for the login page");
     }
-    if (!sessionPaths.isEmpty() && !calls.canIntrospect()) {
+    if (sessions && !calls.canIntrospect()) {
       problems.add(
           "qits.ingress.session-paths needs the service's own idp client"
               + " (QITS_RESOURCE_IDP_CLIENT_ID and _SECRET) to introspect sessions");
@@ -121,7 +120,7 @@ public class IngressFilter {
       problems.add(
           "qits.ingress.cors.enabled and quarkus.http.cors.enabled are both on; turn Quarkus' off");
     }
-    if ((auth || config.tls().enabled()) && proxyForwarding()) {
+    if ((auth || direct()) && proxyForwarding()) {
       problems.add(
           "quarkus.http.proxy.proxy-address-forwarding must stay off: a client could forge"
               + " X-Forwarded-Host into login and realm addresses");
@@ -135,6 +134,12 @@ public class IngressFilter {
               + " so every %s… token is refused",
           TokenValue.PREFIX);
     }
+  }
+
+  /** Whether direct ingress, and with it TLS on 443, is on. */
+  private static boolean direct() {
+    var config = ConfigProvider.getConfig();
+    return DirectIngress.active(name -> config.getOptionalValue(name, String.class).orElse(null));
   }
 
   private static boolean quarkusCors() {

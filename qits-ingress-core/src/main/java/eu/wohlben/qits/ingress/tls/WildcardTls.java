@@ -1,6 +1,6 @@
 package eu.wohlben.qits.ingress.tls;
 
-import io.quarkus.arc.properties.IfBuildProperty;
+import eu.wohlben.qits.ingress.DirectIngress;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.tls.CertificateUpdatedEvent;
 import io.quarkus.tls.KeyStoreAndKeyCertOptions;
@@ -17,22 +17,27 @@ import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import java.security.KeyStore;
+import org.eclipse.microprofile.config.Config;
 import org.jboss.logging.Logger;
 
 /**
  * The key store of the TLS configuration {@value #NAME}, built from the {@link CertificateSource}.
  *
- * <p>The bean exists only when {@code qits.ingress.tls.enabled=true} at build time. Quarkus checks
- * every key store provider at startup, so an unconditional bean would demand certificate files
- * from every service that merely adds the jar. {@link TlsSwitch} points the HTTP server at {@value
- * #NAME} under the same switch.
+ * <p>The bean always exists; whether it holds a key store is decided at run time, by {@link
+ * DirectIngress#active}. Off (no certificate handed over, or {@code QITS_INGRESS_TLS_ENABLED=false}):
+ * no key store, the configuration {@value #NAME} holds nothing and no listener uses it, and the
+ * certificate source is never asked. On: the pair from the {@link CertificateSource}, and {@link
+ * DirectIngress} points the HTTP server at {@value #NAME} on 443.
+ *
+ * <p>There is no build-time condition on purpose. A bean switched by a build property would demand
+ * the certificate at every start of an image built with it on, and a test profile that set it
+ * would also be seen at build time.
  *
  * <p>A change in the source reloads the configuration and fires {@link CertificateUpdatedEvent},
  * on which the HTTP server swaps the certificate in place. Open connections keep the old one.
  */
 @ApplicationScoped
 @Identifier(WildcardTls.NAME)
-@IfBuildProperty(name = "qits.ingress.tls.enabled", stringValue = "true")
 public class WildcardTls implements KeyStoreProvider {
 
   private static final Logger LOG = Logger.getLogger(WildcardTls.class);
@@ -40,7 +45,10 @@ public class WildcardTls implements KeyStoreProvider {
   /** The TLS configuration's name, as {@code quarkus.http.tls-configuration-name} reads it. */
   public static final String NAME = "qits-wildcard";
 
-  @Inject CertificateSource source;
+  /** Looked up only when on: the file source fails without its files. */
+  @Inject Instance<CertificateSource> source;
+
+  @Inject Config config;
 
   /** Looked up late: the registry is built from the key stores, this one included. */
   @Inject Instance<TlsConfigurationRegistry> registry;
@@ -49,7 +57,10 @@ public class WildcardTls implements KeyStoreProvider {
 
   @Override
   public KeyStoreAndKeyCertOptions getKeyStore(Vertx vertx) {
-    PemPair pair = source.current();
+    if (!active()) {
+      return null;
+    }
+    PemPair pair = source.get().current();
     PemKeyCertOptions options =
         new PemKeyCertOptions()
             .addCertValue(Buffer.buffer(pair.certificateChain()))
@@ -63,8 +74,17 @@ public class WildcardTls implements KeyStoreProvider {
   }
 
   void follow(@Observes StartupEvent ignored) {
-    source.onChange(this::reload);
-    LOG.infof("TLS configuration %s follows %s", NAME, source.getClass().getSimpleName());
+    if (!active()) {
+      return;
+    }
+    CertificateSource active = source.get();
+    active.onChange(this::reload);
+    LOG.infof("TLS on 443: configuration %s follows %s", NAME, active.getClass().getSimpleName());
+  }
+
+  /** Whether direct ingress is on, from the same run-time values {@link DirectIngress} read. */
+  boolean active() {
+    return DirectIngress.active(name -> config.getOptionalValue(name, String.class).orElse(null));
   }
 
   /**

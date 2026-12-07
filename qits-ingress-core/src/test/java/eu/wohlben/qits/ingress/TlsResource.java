@@ -4,7 +4,13 @@ import io.quarkus.test.common.QuarkusTestResourceLifecycleManager;
 import java.nio.file.Files;
 import java.util.Map;
 
-/** Writes a certificate pair before the service starts, as the deployer's mount would. */
+/**
+ * What the deployer hands a {@code tls: wildcard} service: a certificate pair written before the
+ * service starts, the two variables that name it, the names it serves and the domain.
+ *
+ * <p>Values from a test resource reach the running service only, never the build. That makes this
+ * the run-time-only hand-over a deployed image gets.
+ */
 public class TlsResource implements QuarkusTestResourceLifecycleManager {
 
   private TlsFiles files;
@@ -18,8 +24,11 @@ public class TlsResource implements QuarkusTestResourceLifecycleManager {
       throw new IllegalStateException(e);
     }
     return Map.of(
-        "qits.ingress.tls.cert-file", files.cert.toString(),
-        "qits.ingress.tls.key-file", files.key.toString());
+        "QITS_TLS_CERT_FILE", files.cert.toString(),
+        "QITS_TLS_KEY_FILE", files.key.toString(),
+        // Comma-separated full names, as the deployer writes them; a second name checks the list.
+        "QITS_SERVED_HOSTS", TlsProfile.HOST + ",mirror.dev.qits." + TlsProfile.DOMAIN,
+        "QITS_DOMAIN", TlsProfile.DOMAIN);
   }
 
   @Override

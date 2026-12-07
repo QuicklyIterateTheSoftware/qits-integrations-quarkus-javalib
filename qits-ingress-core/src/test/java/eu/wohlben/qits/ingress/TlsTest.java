@@ -1,10 +1,15 @@
 package eu.wohlben.qits.ingress;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import eu.wohlben.qits.servicemock.idp.MockIdp;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.vertx.core.MultiMap;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
@@ -16,18 +21,25 @@ import jakarta.inject.Inject;
 import java.math.BigInteger;
 import java.net.URL;
 import java.security.cert.X509Certificate;
+import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
+import org.eclipse.microprofile.config.ConfigProvider;
 import org.junit.jupiter.api.Test;
 
 /**
- * TLS from the certificate files, 421 for a foreign Host on TLS, and a certificate swap without a
- * restart.
+ * Direct ingress, switched on at run time by the deployer's variables alone ({@link TlsResource}):
+ * TLS on 443 from the files, 421 for a name not in {@code QITS_SERVED_HOSTS}, a certificate swap
+ * without a restart, the gate on both ports with health open, CORS, the opt-in docker realm, and the
+ * shutdown delay.
  */
 @QuarkusTest
 @TestProfile(TlsProfile.class)
 class TlsTest {
 
   TlsFiles files;
+
+  MockIdp idp;
 
   @Inject Vertx vertx;
 
@@ -37,9 +49,21 @@ class TlsTest {
   @TestHTTPResource("/")
   URL plain;
 
-  record Answer(int status, BigInteger serial) {}
+  record Answer(int status, MultiMap headers, BigInteger serial) {}
 
   private Answer get(URL base, boolean ssl, String host, HttpVersion version) throws Exception {
+    return send(base, ssl, host, version, HttpMethod.GET, "/public/ping", MultiMap.caseInsensitiveMultiMap());
+  }
+
+  private Answer send(
+      URL base,
+      boolean ssl,
+      String host,
+      HttpVersion version,
+      HttpMethod method,
+      String path,
+      MultiMap headers)
+      throws Exception {
     HttpClient client =
         vertx.createHttpClient(
             new HttpClientOptions()
@@ -53,13 +77,14 @@ class TlsTest {
       return client
           .request(
               new RequestOptions()
-                  .setMethod(HttpMethod.GET)
+                  .setMethod(method)
                   // Dial the test port, but name the host as a client would: on HTTP/2 the name
                   // travels as :authority, not as a Host header.
                   .setServer(SocketAddress.inetSocketAddress(base.getPort(), base.getHost()))
-                  .setHost(host.contains(":") ? host.substring(0, host.indexOf(':')) : host)
+                  .setHost(host)
                   .setPort(base.getPort())
-                  .setURI("/public/ping"))
+                  .setURI(path)
+                  .setHeaders(headers))
           .compose(
               request ->
                   request
@@ -77,7 +102,7 @@ class TlsTest {
                                 throw new IllegalStateException(e);
                               }
                             }
-                            return new Answer(response.statusCode(), serial);
+                            return new Answer(response.statusCode(), response.headers(), serial);
                           }))
           .toCompletionStage()
           .toCompletableFuture()
@@ -85,6 +110,23 @@ class TlsTest {
     } finally {
       client.close();
     }
+  }
+
+  private Answer get(boolean ssl, String path, MultiMap headers) throws Exception {
+    return send(ssl ? tls : plain, ssl, TlsProfile.HOST, HttpVersion.HTTP_1_1, HttpMethod.GET, path, headers);
+  }
+
+  @Test
+  void theBuildDidNotSeeTheDeployersVariables() {
+    // The overrides are what the build reads; the variables arrive from a test resource, which
+    // Quarkus applies at run time only. Direct ingress is on all the same.
+    assertTrue(
+        new TlsProfile().getConfigOverrides().keySet().stream()
+            .noneMatch(key -> key.startsWith("QITS_")),
+        "the profile must not hand the build any deployer variable");
+    var config = ConfigProvider.getConfig();
+    assertEquals("qits-wildcard", config.getValue("quarkus.http.tls-configuration-name", String.class));
+    assertEquals(Duration.ofSeconds(5), config.getValue("quarkus.shutdown.delay", Duration.class));
   }
 
   @Test
@@ -95,11 +137,57 @@ class TlsTest {
   }
 
   @Test
-  void aForeignHostOnTlsIs421OnBothProtocolsAndThePlainPortIsNotChecked() throws Exception {
+  void aNameNotServedOnTlsIs421OnBothProtocolsAndThePlainPortIsNotChecked() throws Exception {
     assertEquals(421, get(tls, true, "ci.qits.example.test", HttpVersion.HTTP_1_1).status());
     assertEquals(421, get(tls, true, "ci.qits.example.test", HttpVersion.HTTP_2).status());
     assertEquals(200, get(tls, true, "MIRROR.qits.example.test", HttpVersion.HTTP_2).status());
+    assertEquals(200, get(tls, true, "mirror.dev.qits.example.test", HttpVersion.HTTP_1_1).status());
     assertEquals(200, get(plain, false, "ci.qits.example.test", HttpVersion.HTTP_1_1).status());
+  }
+
+  @Test
+  void theGateHoldsOnBothPortsAndLeavesHealthOpen() throws Exception {
+    String jwt = idp.token().audience("qits-platform").mint();
+    for (boolean ssl : new boolean[] {true, false}) {
+      String port = ssl ? "TLS" : "plain";
+      Answer refused = get(ssl, "/api/echo", MultiMap.caseInsensitiveMultiMap());
+      assertEquals(401, refused.status(), port);
+      // The realm is declared in the profile, as a registry declares it in application.properties.
+      String authority = TlsProfile.HOST + ":" + (ssl ? tls : plain).getPort();
+      assertEquals(
+          List.of(
+              "Bearer realm=\"https://" + authority + "/token\",service=\"" + authority + "\"",
+              "Basic realm=\"" + authority + "\""),
+          refused.headers().getAll("WWW-Authenticate"),
+          port);
+      assertEquals(
+          200,
+          get(ssl, "/api/echo", MultiMap.caseInsensitiveMultiMap().add("Authorization", "Bearer " + jwt))
+              .status(),
+          port);
+      // No health extension in this sample: 404, never 401.
+      assertNotEquals(401, get(ssl, "/q/health/live", MultiMap.caseInsensitiveMultiMap()).status(), port);
+    }
+  }
+
+  @Test
+  void aPageUnderTheDomainGetsCors() throws Exception {
+    Answer preflight =
+        send(
+            tls,
+            true,
+            TlsProfile.HOST,
+            HttpVersion.HTTP_1_1,
+            HttpMethod.OPTIONS,
+            "/api/echo",
+            MultiMap.caseInsensitiveMultiMap()
+                .add("Origin", "https://landing.qits.example.test")
+                .add("Access-Control-Request-Method", "GET"));
+    assertEquals(204, preflight.status());
+    assertEquals("https://landing.qits.example.test", preflight.headers().get("Access-Control-Allow-Origin"));
+    Answer foreign =
+        get(true, "/public/ping", MultiMap.caseInsensitiveMultiMap().add("Origin", "https://example.org"));
+    assertNull(foreign.headers().get("Access-Control-Allow-Origin"));
   }
 
   @Test

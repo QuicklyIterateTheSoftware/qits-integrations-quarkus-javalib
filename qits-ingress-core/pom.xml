@@ -10,7 +10,9 @@
          rules are ported from qits-edge-service, so a service that goes `ingress: direct` behaves
          the way the edge did in front of it.
 
-         EVERYTHING IS OFF until the service turns it on. Adding this jar alone changes nothing.
+         EVERYTHING IS OFF until the deployer hands the service the certificate (`tls: wildcard`:
+         QITS_TLS_CERT_FILE and QITS_TLS_KEY_FILE). That is decided at run time, so one image serves
+         both modes. Without the two variables, adding this jar changes nothing.
 
          It does NOT depend on quarkus-oidc. qits-idp adopts this module for TLS and CORS and has no
          oidc tenant, and the gate checks JWTs itself (offline, against idp's published keys), so

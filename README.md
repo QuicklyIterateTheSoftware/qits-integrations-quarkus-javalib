@@ -14,7 +14,7 @@ Quarkus glue every qits service needs and no service owns. The reactor is
 | `qits-offline-core/` | `eu.wohlben.qits:qits-offline-core` | The server half of offline-first PWAs, opt-in per operation with `@OfflineCapable`: `Idempotency-Key` writes that run once and replay, record versions on the wire (`ETag`, `If-Match`, 412/428), changed-since reads by transaction id with tombstones, and every refusal as `application/problem+json`. |
 | `qits-telemetry-core/` | `eu.wohlben.qits:qits-telemetry-core` | Telemetry export that carries a bearer: CDI `SpanExporter`/`LogRecordExporter`/`MetricExporter` beans on the upstream OTLP/HTTP builders, whose header supplier attaches the `qits` oidc client's current token on every export. |
 | `qits-trust-core/` | `eu.wohlben.qits:qits-trust-core` | The platform's trust anchors as a bean: `TrustAnchors` fetches qits-certificates' CA bundle in the background with the `qits` oidc client's bearer, revalidates it by ETag, accepts only CA certificates, and hands creators `QITS_TRUST_ANCHORS=<pem>`. `PlatformTrust` trusts the platform CA in the service itself, and `WorkloadCertificate` keeps the service's own client certificate (opt-in). |
-| `qits-ingress-core/` | `eu.wohlben.qits:qits-ingress-core` | What a service needs to take requests from the internet itself: TLS on 443 from the deployer's certificate files with in-place renewal, a default-deny gate that accepts every platform credential form, the docker `/token` realm, a session gate, CORS, the WebSocket bearer subprotocol, the `X-Qits-*` strip, and 421 for a foreign host. Everything is off until the service turns it on. |
+| `qits-ingress-core/` | `eu.wohlben.qits:qits-ingress-core` | What a service needs to take requests from the internet itself: TLS on 443 from the deployer's certificate files with in-place renewal, a default-deny gate that accepts every platform credential form, the docker `/token` realm, a session gate, CORS, the WebSocket bearer subprotocol, the `X-Qits-*` strip, and 421 for a foreign host. Off until the deployer hands the service the certificate (`tls: wildcard`), decided at run time. |
 | `qits-service-mock/` | `eu.wohlben.qits:qits-service-mock` | Recording mocks of platform services for cross-service integration tests: the generic `MockService` (stub JSON routes, record every request), plus `idp.MockIdp` adding the one thing canned JSON can't fake — key material and RS256 token minting. Test scope for consumers. |
 | `qits-pact-consumer/` | `eu.wohlben.qits:qits-pact-consumer` | The consumer half of the contracts: reads providers' golden masters off the test classpath and turns a (provider state, operation) into a pact row that binds only what the consumer reads. Test scope for consumers. |
 
@@ -1879,192 +1879,226 @@ and that form carries no PEM.
 
 ## What it is
 
-What a service needs to take requests from the internet itself, without the edge in front of it:
-TLS on 443 from the deployer's certificate files, a gate that accepts every platform credential
-form, the docker `/token` realm, a browser session gate, CORS, the WebSocket bearer subprotocol,
-the `X-Qits-*` strip, and 421 for a host the service does not serve. The rules and their tests
-are ported from qits-edge-service (`EdgeAuth`, `IdpGrants`, `IdpKeys`, `EdgeSessions`,
-`EdgeCors`, `EdgeWebSocketBearer`, `EdgeHeaders`, `MisdirectedConnections`), so a client sees
-the same answers it saw from the edge.
+What a service needs to take requests itself, without the edge in front of it: TLS on 443 from
+the deployer's certificate files, a gate that accepts every platform credential form, the docker
+`/token` realm, a browser session gate, CORS, the WebSocket bearer subprotocol, the `X-Qits-*`
+strip, and 421 for a host the service does not serve. The rules and their tests are ported from
+qits-edge-service (`EdgeAuth`, `IdpGrants`, `IdpKeys`, `EdgeSessions`, `EdgeCors`,
+`EdgeWebSocketBearer`, `EdgeHeaders`, `MisdirectedConnections`), so a client sees the same answers
+it saw from the edge.
 
-**Everything is off until the service turns it on.** Adding the dependency alone registers no
-route, binds no port and changes no header. There is no bypass switch: a turned-on gate always
-checks against idp, and the suites run against qits-service-mock's `MockIdp`.
+**The deployer decides, at run time.** `tls: wildcard` in the service's `deployments.yml` makes
+the deployer set `QITS_TLS_CERT_FILE` and `QITS_TLS_KEY_FILE` (swarm secrets at
+`/run/secrets/qits-tls.crt|key`, or the mount `/run/qits/tls/lets-encrypt.crt|key` as fallback)
+and `QITS_SERVED_HOSTS`. With both file variables set, `DirectIngress` turns on direct ingress.
+Without them the jar adds no route, binds no port and changes no header: the service behaves
+exactly as without it. Nothing is decided at build time, so one image, the native one included,
+serves behind the edge today and directly later.
+
+There is no bypass switch: a gate that is on always checks against idp, and the suites run
+against qits-service-mock's `MockIdp`.
 
 It adds one Vert.x route at order -1500, ahead of Quarkus' CORS, authentication and authorization.
 It does not depend on quarkus-oidc: it checks JWTs itself, offline, against idp's key set. The
 service's own oidc tenant still validates the `Authorization: Bearer <JWT>` the gate hands on.
 
-## Adopt qits-ingress-core
+## What direct ingress turns on
 
-Do the steps in order. Each step works alone, so stop after any of them.
+| Part | What it does | Turn it off with the setting |
+| --- | --- | --- |
+| TLS | Port 443 from the TLS configuration `qits-wildcard`. The files are read again once a minute (`qits.ingress.tls.reload-period`); a changed pair is swapped in place, and open connections keep the old one. A file that cannot be read keeps the served pair and logs a WARN. The plain port stays as it is. | `QITS_INGRESS_TLS_ENABLED=false` turns off all of direct ingress |
+| The gate | On both ports. Health (`/q/health/*`) stays open, which the deployer's probe on `localhost:8080` needs. See "The gate" below. | `QITS_INGRESS_AUTH_ENABLED=false` (the realm and the session gate go with it) |
+| CORS | For https pages under `QITS_DOMAIN`, with credentials, and loopback pages, without. | `QITS_INGRESS_CORS_ENABLED=false` |
+| 421 | A TLS request for a name not in `QITS_SERVED_HOSTS` gets 421, and an HTTP/2 connection a GOAWAY. The plain port is not checked. Without `QITS_SERVED_HOSTS` there is no check. | - |
+| Shutdown delay | 5 s: after SIGTERM the service keeps serving while readiness reports down. | `QITS_INGRESS_SHUTDOWN_DELAY=0s` |
 
-1. **Add the dependency.** Nothing changes yet.
+Settings are set with `qits deployments settings set` and apply on the next deploy. A service
+keeps a part off for good in its own `application.properties`, which wins over what direct
+ingress adds: qits-idp, which judges its own credentials, writes `qits.ingress.auth.enabled=false`.
 
-   ```xml
-   <dependency>
-     <groupId>eu.wohlben.qits</groupId>
-     <artifactId>qits-ingress-core</artifactId>
-     <version>${qits-integrations.version}</version>
-   </dependency>
-   ```
+**Opt-in parts** stay off unless the service declares them in `application.properties`. They act
+only while the gate is on, so they do nothing behind the edge:
 
-2. **Turn on the gate.** In `application.properties`:
+- `qits.ingress.docker-realm=true` (registries: qits-artifacts, qits-mirror). `GET` or `POST
+  /token` with a Basic credential answers `{"token","access_token","expires_in","issued_at"}`, and
+  the 401 challenge becomes `Bearer realm="https://<host>/token",service="<host>"`, then
+  `Basic realm="<host>"`. This is exactly what the edge sent.
+- `qits.ingress.session-paths=/,/app/*` (services that serve pages). See "The session gate".
+- `qits.ingress.anonymous-paths=/api/public/*,/robots.txt`. Paths a caller may reach with no
+  credential, besides health. Exact paths, or `/prefix/*` for the prefix and everything below it.
 
-   ```properties
-   qits.ingress.auth.enabled=true
-   # Paths a caller may reach with no credential. Exact paths, or /prefix/* for the prefix and
-   # everything below it. Your own Quarkus health endpoints are always anonymous.
-   qits.ingress.anonymous-paths=/api/public/*,/robots.txt
-   ```
+## Adopt qits-ingress-core: checklist
 
-   The gate needs `QITS_DOMAIN` (idp is found at `https://idp.qits.<domain>`) and the service's
-   own idp client, `QITS_RESOURCE_IDP_CLIENT_ID` and `QITS_RESOURCE_IDP_CLIENT_SECRET`, with the
-   `qits:system` role. The deployer injects all three. Without the client, every `qits_tok_` value
-   is refused and the log says so at startup.
+- [ ] **Add the dependency.** The library and `qits-service-mock` have separate pins:
+  a library release publishes only the modules that changed, so `qits-service-mock` usually has no
+  release of the library's version. Take the newest version of each that the registry holds.
 
-   From now on a request passes only with a credential idp vouches for, or on an anonymous path.
-   The credential arrives at your code as `Authorization: Bearer <JWT>`, whatever form the caller
-   used:
+  ```xml
+  <dependency>
+    <groupId>eu.wohlben.qits</groupId>
+    <artifactId>qits-ingress-core</artifactId>
+    <version>${qits.ingress-core.version}</version>
+  </dependency>
+  <dependency>
+    <groupId>eu.wohlben.qits</groupId>
+    <artifactId>qits-service-mock</artifactId>
+    <version>${qits.service-mock.version}</version>
+    <scope>test</scope>
+  </dependency>
+  ```
 
-   | The caller sends | The gate |
-   | --- | --- |
-   | `Bearer <JWT>` | checks it offline (RS256, issuer, expiry, audience `qits-platform`) and hands it on as is |
-   | `Bearer qits_tok_…`, or `Basic` with `qits_tok_…` as the password | asks idp's token introspection for the JWT behind it |
-   | `Basic oauth2:<JWT>` (git) | checks the JWT offline |
-   | `Basic <client id>:<secret>` (maven, npm, docker) | spends it at idp's token API as a `client_credentials` grant |
+- [ ] **Declare the opt-in parts you need** (realm, session paths, anonymous paths), and nothing
+  else. Do not set `qits.ingress.auth.enabled`, `cors.enabled`, `hosts` or `shutdown.delay` in
+  `application.properties`: a line there overrides direct ingress in both directions.
+- [ ] **Audit the endpoints.** Behind the edge, an endpoint with no `@RolesAllowed` relied on the
+  edge's gate. Directly, the library's gate holds every path but health and the anonymous paths;
+  check that is what each endpoint wants.
+- [ ] **Turn Quarkus' own CORS off** (`quarkus.http.cors.enabled` absent or `false`). With both on,
+  the service refuses to start. Leave `quarkus.http.proxy.proxy-address-forwarding` off too.
+- [ ] **Know the build-time change:** the jar sets `quarkus.shutdown.delay-enabled=true`, a
+  build-time key, in every service that adds it. With no delay set it does nothing.
+- [ ] **The service's idp client must hold `qits:system`.** The gate introspects `qits_tok_`
+  values and session cookies with `QITS_RESOURCE_IDP_CLIENT_ID` and `_SECRET` (the deployer injects
+  them for `resources: idp:client`). Without the client every `qits_tok_` value is refused, and the
+  log says so at startup.
+- [ ] **Add the gate's idp rows to the service's pact with qits-idp-service.** The calls, made by
+  `eu.wohlben.qits.ingress.IdpCalls`:
+  - `issueToken` (`POST /idp/token`): a caller's Basic client id and secret, relayed as it came,
+    for `client_credentials`; reads `access_token`.
+  - `introspectToken` (`POST /idp/api/tokens/introspect`) with the service's own client: one row
+    for a live token (reads `accessToken`, `expiresIn`) and one for a deleted token (reads only the
+    status).
+  - With session paths only: `introspectSession` (`POST /idp/api/sessions/introspect`).
+  - Discovery and the key set are the rows quarkus-oidc already has.
+  qits-mirror-service's `IngressIdpPactTest` makes these rows with `IdpCalls` against the pact mock
+  server; copy it.
+- [ ] **Expose 443 in the Dockerfile** (`EXPOSE 8080 443`). No capability is needed: Docker 20.10
+  and later sets `net.ipv4.ip_unprivileged_port_start=0` in a container with its own network
+  namespace, swarm tasks included, so uid 1001 binds 443. Measured on docker 29.7.2.
+- [ ] **Bind the TLS test port to 0** in `src/test/resources/application.properties`:
+  `quarkus.http.test-ssl-port=0`.
+- [ ] **Release with `tls: wildcard`** in `.config/qits/deployments.yml`. The edge still owns the
+  name and proxies to 8080 with a bearer, which the gate accepts. **The cutover** is a later
+  release with `ingress: direct`; nothing changes inside the service then.
 
-   A refused request gets 401 with `WWW-Authenticate: Bearer realm="<host>"`, then
-   `Basic realm="<host>"`, and the docker error body `{"errors":[{"code":"UNAUTHORIZED",…}]}`. If
-   idp cannot be reached, the answer is 503 with `Retry-After: 1`, never 401: git's credential
-   helper erases a credential on a 401.
+## Test it
 
-   The gate also strips every `X-Qits-*` header, unless the caller presented a `qits:system` JWT
-   itself. It answers 400 for a path with a dot segment (`/a/../b`, `%2e%2e`) or an escaped slash
-   (`%2F`, `%5C`), so the gate and the router can never read two paths out of one request.
+Give the deployer's variables to the service at run time, the way a deployed image gets them: from
+a `QuarkusTestResourceLifecycleManager`, never from a `QuarkusTestProfile`'s config overrides.
+Overrides are read at build time too, so a test that relies on them proves nothing about one image
+serving both modes. `TlsResource` and `TlsTest` in this module are the model: the resource writes
+a certificate pair and returns `QITS_TLS_CERT_FILE`, `QITS_TLS_KEY_FILE`, `QITS_SERVED_HOSTS` and
+`QITS_DOMAIN`.
 
-3. **Turn on the docker realm** (registries only):
+For the gate, start `MockIdp` in a second test resource and point the module at it:
 
-   ```properties
-   qits.ingress.docker-realm=true
-   ```
+```java
+return Map.of(
+    "qits.ingress.idp.url", idp.baseUrl(),
+    "qits.ingress.idp.issuer", idp.issuer());
+```
 
-   `GET` or `POST /token` with a Basic credential answers
-   `{"token","access_token","expires_in","issued_at"}`. The 401 challenge becomes
-   `Bearer realm="https://<host>/token",service="<host>"`, then `Basic realm="<host>"`. This is
-   exactly what the edge sent for `mirror.qits.<domain>`.
+Mint tokens with `idp.token().audience("qits-platform").groups(…).mint()`, and stub idp's token
+and introspection APIs with `idp.service().stub(…)`. `GateTest` is the model for the gate's rules.
 
-4. **Turn on the session gate** (services that serve pages):
+Turn a part off in a test with its dotted key (`qits.ingress.auth.enabled=false`): an environment
+name such as `QITS_INGRESS_AUTH_ENABLED` maps to it only from the real environment. The one
+exception is `QITS_INGRESS_TLS_ENABLED`, which `DirectIngress` reads by that name too.
 
-   ```properties
-   qits.ingress.session-paths=/,/app/*
-   ```
+## The gate
 
-   On these paths a request without a credential passes when its `qits-session` cookie is live at
-   idp. The session opens the page only; it writes no identity. A browser without a session is
-   sent to idp's login page (navigation) or gets a 401 that names it (fetch). A WebSocket upgrade,
-   or any method but GET, HEAD and OPTIONS, that relies on the cookie alone also needs its
-   `Origin` (or else its `Referer`) to be an https page under `QITS_DOMAIN`, or it gets 403.
-   Loopback pages never count for a cookie.
+From the moment it is on, a request passes only with a credential idp vouches for, or on an
+anonymous path. The credential arrives at your code as `Authorization: Bearer <JWT>`, whatever form
+the caller used:
 
-5. **Turn on CORS** (APIs that pages call):
+| The caller sends | The gate |
+| --- | --- |
+| `Bearer <JWT>` | checks it offline (RS256, issuer, expiry, audience `qits-platform`) and hands it on as is |
+| `Bearer qits_tok_…`, or `Basic` with `qits_tok_…` as the password | asks idp's token introspection for the JWT behind it |
+| `Basic oauth2:<JWT>` (git) | checks the JWT offline |
+| `Basic <client id>:<secret>` (maven, npm, docker) | spends it at idp's token API as a `client_credentials` grant |
 
-   ```properties
-   qits.ingress.cors.enabled=true
-   quarkus.http.cors.enabled=false
-   ```
+A refused request gets 401 with `WWW-Authenticate: Bearer realm="<host>"`, then
+`Basic realm="<host>"`, and the docker error body `{"errors":[{"code":"UNAUTHORIZED",…}]}`. If idp
+cannot be reached, the answer is 503 with `Retry-After: 1`, never 401: git's credential helper
+erases a credential on a 401.
 
-   An https page under `QITS_DOMAIN` may call with credentials; a loopback page (`localhost`,
-   `127.0.0.1`, `[::1]`) may call without. Other origins get no CORS headers. The service refuses
-   to start when Quarkus' own CORS is also on.
+The gate also strips every `X-Qits-*` header, unless the caller presented a `qits:system` JWT
+itself. It answers 400 for a path with a dot segment (`/a/../b`, `%2e%2e`) or an escaped slash
+(`%2F`, `%5C`), so the gate and the router can never read two paths out of one request.
 
-6. **Accept the WebSocket bearer** (WebSocket endpoints only). A browser cannot set
-   `Authorization` on a WebSocket, so a page offers the subprotocols `qits.bearer, <JWT>`. The gate
-   moves the JWT into `Authorization` and leaves `qits.bearer`, which your endpoint must list as
-   supported, or the handshake fails. With websockets-next:
+The gate can also be turned on without TLS, with `qits.ingress.auth.enabled=true` in
+`application.properties`. It then holds behind the edge too.
 
-   ```properties
-   quarkus.websockets-next.server.supported-subprotocols=qits.bearer
-   ```
+## The session gate
 
-   With a plain Vert.x route, an `HttpServerOptionsCustomizer` that calls
-   `options.setWebSocketSubProtocols(List.of("qits.bearer"))` does the same. Only a loopback page
-   or one under `QITS_DOMAIN` may offer the bearer; any other gets 403.
+On `qits.ingress.session-paths` a request without a credential passes when its `qits-session`
+cookie is live at idp. The session opens the page only; it writes no identity. A browser without a
+session is sent to idp's login page (navigation) or gets a 401 that names it (fetch). A WebSocket
+upgrade, or any method but GET, HEAD and OPTIONS, that relies on the cookie alone also needs its
+`Origin` (or else its `Referer`) to be an https page under `QITS_DOMAIN`, or it gets 403. Loopback
+pages never count for a cookie. Session paths need `QITS_DOMAIN` and the service's idp client.
 
-7. **Turn on TLS.** `qits.ingress.tls.enabled` is read at build time, so it goes in
-   `application.properties`, not in an environment variable:
+## The WebSocket bearer
 
-   ```properties
-   qits.ingress.tls.enabled=true
-   # Every name this service serves. TLS requests for any other name get 421.
-   qits.ingress.hosts=mirror.qits.${QITS_DOMAIN}
-   ```
+A browser cannot set `Authorization` on a WebSocket, so a page offers the subprotocols
+`qits.bearer, <JWT>`. The gate moves the JWT into `Authorization` and leaves `qits.bearer`, which
+your endpoint must list as supported, or the handshake fails. With websockets-next:
 
-   Then declare `tls: wildcard` in the service's deployments file. The deployer mounts the
-   certificate at `/run/qits/tls` and sets `QITS_TLS_CERT_FILE` and `QITS_TLS_KEY_FILE`. The
-   module serves the TLS configuration `qits-wildcard` on port 443, and keeps the plain port as
-   before. It reads both files once a minute (`qits.ingress.tls.reload-period`) and swaps a renewed
-   certificate in place; open connections keep the old one. A file that cannot be read keeps the
-   served certificate and logs a WARN. The service refuses to start without the files.
+```properties
+quarkus.websockets-next.server.supported-subprotocols=qits.bearer
+```
 
-   The service must be able to bind 443. Check this in the image (user and capabilities) before
-   the first release with TLS on.
-
-8. **Set a shutdown delay**, so the swarm can stop routing to a task before it stops listening:
-
-   ```properties
-   qits.ingress.shutdown.delay=5s
-   qits.ingress.shutdown.linger=2s
-   ```
-
-   `delay` is Quarkus' shutdown delay: the process keeps serving while readiness reports down.
-   `linger` is a last wait after that, before the process exits.
-
-9. **Test it against the mock idp.** Start qits-service-mock's `MockIdp` in a
-   `QuarkusTestResourceLifecycleManager` and point the module at it:
-
-   ```java
-   return Map.of(
-       "qits.ingress.idp.url", idp.baseUrl(),
-       "qits.ingress.idp.issuer", idp.issuer());
-   ```
-
-   Mint tokens with `idp.token().audience("qits-platform").groups(…).mint()`, and stub idp's token
-   and introspection APIs with `idp.service().stub(…)`. `GateTest` in this module is the model.
+With a plain Vert.x route, an `HttpServerOptionsCustomizer` that calls
+`options.setWebSocketSubProtocols(List.of("qits.bearer"))` does the same. Only a loopback page or
+one under `QITS_DOMAIN` may offer the bearer; any other gets 403.
 
 ## Config
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `qits.ingress.domain` | `${QITS_DOMAIN}` | The platform domain. idp, the login page and the CORS and cookie rules derive from it. |
-| `qits.ingress.auth.enabled` | `false` | The gate. |
-| `qits.ingress.anonymous-paths` | none | Paths open without a credential, besides health. |
-| `qits.ingress.docker-realm` | `false` | The `/token` realm. Needs the gate. |
-| `qits.ingress.session-paths` | none | Paths a live session cookie opens. Needs the gate. |
-| `qits.ingress.cors.enabled` | `false` | CORS for pages under the domain and loopback pages. |
-| `qits.ingress.hosts` | none | The names this service serves on TLS; other names get 421. |
-| `qits.ingress.tls.enabled` | `false` | Build time. TLS on 443 from the certificate files. |
-| `qits.ingress.tls.cert-file`, `.key-file` | `${QITS_TLS_CERT_FILE}`, `${QITS_TLS_KEY_FILE}` | The PEM files. |
+| `QITS_TLS_CERT_FILE`, `QITS_TLS_KEY_FILE` | none | Set by the deployer. Both set: direct ingress is on. The only place the certificate paths come from. |
+| `QITS_SERVED_HOSTS` | none | Set by the deployer: the full names served, comma-separated. Becomes `qits.ingress.hosts`. |
+| `qits.ingress.tls.enabled` | `true` | `false` keeps all of direct ingress off. `true` turns nothing on by itself. |
 | `qits.ingress.tls.reload-period` | `1m` | How often the files are read for a renewal. |
+| `qits.ingress.domain` | `${QITS_DOMAIN}` | The platform domain. idp, the login page and the CORS and cookie rules derive from it. |
+| `qits.ingress.auth.enabled` | `false`; `true` in direct ingress | The gate. |
+| `qits.ingress.anonymous-paths` | none | Paths open without a credential, besides health. |
+| `qits.ingress.docker-realm` | `false` | The `/token` realm. Acts only with the gate on. |
+| `qits.ingress.session-paths` | none | Paths a live session cookie opens. Act only with the gate on. |
+| `qits.ingress.cors.enabled` | `false`; `true` in direct ingress | CORS for pages under the domain and loopback pages. |
+| `qits.ingress.hosts` | none; `QITS_SERVED_HOSTS` in direct ingress | The names this service serves on TLS; other names get 421. |
 | `qits.ingress.idp.url`, `.issuer` | from the domain | Where idp is, and what it calls itself. Set both only in tests. |
 | `qits.ingress.idp.client-id`, `.client-secret` | `${QITS_RESOURCE_IDP_CLIENT_ID}`, `_SECRET` | The service's own idp client, for introspection. |
-| `qits.ingress.shutdown.delay`, `.linger` | none, `0s` | See step 8. |
+| `qits.ingress.shutdown.delay` | none; `5s` in direct ingress | Quarkus' shutdown delay. |
+| `qits.ingress.shutdown.linger` | `0s` | A last wait after the delay, before the process exits. |
 
 Cache windows, the idp call timeout and retry window, and the session cookie and login path have
 keys too; `IngressConfig` lists them.
 
-The service refuses to start on a combination that cannot work: the realm or session paths
-without the gate, the gate without a domain, session paths without the service's idp client,
-CORS without a domain or next to Quarkus' CORS, and the gate or TLS with
-`quarkus.http.proxy.proxy-address-forwarding` on (a client could forge `X-Forwarded-Host` into
-the login and realm addresses).
+The service refuses to start on a combination that cannot work: the gate without a domain, session
+paths (with the gate on) without a domain or without the service's idp client, CORS without a
+domain or next to Quarkus' CORS, and the gate or TLS with
+`quarkus.http.proxy.proxy-address-forwarding` on (a client could forge `X-Forwarded-Host` into the
+login and realm addresses).
+
+## Native image
+
+Nothing to register. `DirectIngress` is a `ConfigSourceFactory` listed in
+`META-INF/services/io.smallrye.config.ConfigSourceFactory`, which Quarkus wires into the generated
+run-time configuration; it reads the environment when the native process starts. `WildcardTls` is
+an ordinary bean with no build-time condition. No class is read by reflection.
 
 ## The certificate seam
 
 `CertificateSource` (`PemPair current()`, `void onChange(Runnable)`) is where the certificate
 comes from. The default, `FileCertificateSource`, reads the two files. A service that gets its
-certificate another way provides its own bean; the TLS configuration and the in-place reload stay
-the same.
+certificate another way (qits-3258) provides its own `@ApplicationScoped` bean of that type; the
+TLS configuration and the in-place reload stay the same. It is asked only while direct ingress is
+on.
+
+Do not register a second `KeyStoreProvider` named `qits-wildcard`: `WildcardTls` always exists, and
+two key store beans with one name clash.
 
 ---
 

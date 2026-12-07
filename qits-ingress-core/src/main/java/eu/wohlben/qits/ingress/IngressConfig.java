@@ -20,7 +20,10 @@ public interface IngressConfig {
    */
   Optional<String> domain();
 
-  /** TLS on 443. The switch {@code qits.ingress.tls.enabled} is a build-time property. */
+  /**
+   * TLS on 443. It runs only when the deployer sets {@code QITS_TLS_CERT_FILE} and {@code
+   * QITS_TLS_KEY_FILE} ({@link DirectIngress}); there is no build-time switch.
+   */
   Tls tls();
 
   /**
@@ -36,7 +39,7 @@ public interface IngressConfig {
   Optional<List<String>> anonymousPaths();
 
   /**
-   * The docker {@code /token} realm and the realm challenge. Needs {@code qits.ingress.auth.enabled}.
+   * The docker {@code /token} realm and the realm challenge. Acts only while the gate is on.
    */
   @WithDefault("false")
   boolean dockerRealm();
@@ -44,6 +47,7 @@ public interface IngressConfig {
   /**
    * Paths that serve pages: a request with no credential there may pass with a live {@code
    * qits-session} cookie. Same entry syntax as {@link #anonymousPaths()}. Empty: no session gate.
+   * Acts only while the gate is on.
    */
   Optional<List<String>> sessionPaths();
 
@@ -55,7 +59,8 @@ public interface IngressConfig {
 
   /**
    * The names this service answers on TLS, for example {@code mirror.qits.example.com}. A TLS
-   * request for any other Host gets 421. Empty: no check. The plain port is never checked.
+   * request for any other Host gets 421. Empty: no check. The plain port is never checked. In
+   * direct ingress the default is the deployer's {@code QITS_SERVED_HOSTS}.
    */
   Optional<List<String>> hosts();
 
@@ -68,15 +73,13 @@ public interface IngressConfig {
   /** TLS settings. */
   interface Tls {
 
-    /** Read at build time too: it decides whether the {@code qits-wildcard} key store exists. */
-    @WithDefault("false")
+    /**
+     * The off switch of direct ingress ({@code QITS_INGRESS_TLS_ENABLED}). {@code false} keeps TLS,
+     * and everything {@link DirectIngress} adds with it, off even when the deployer hands over the
+     * certificate. {@code true} turns nothing on by itself: the certificate files decide.
+     */
+    @WithDefault("true")
     boolean enabled();
-
-    /** PEM, the full chain. Default {@code QITS_TLS_CERT_FILE}. */
-    Optional<String> certFile();
-
-    /** PEM, the private key. Default {@code QITS_TLS_KEY_FILE}. */
-    Optional<String> keyFile();
 
     /** How often the file source looks for a new certificate. */
     @WithDefault("1m")

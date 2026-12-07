@@ -1,5 +1,6 @@
 package eu.wohlben.qits.ingress.tls;
 
+import eu.wohlben.qits.ingress.DirectIngress;
 import eu.wohlben.qits.ingress.IngressConfig;
 import io.quarkus.arc.DefaultBean;
 import io.vertx.core.Vertx;
@@ -13,12 +14,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 /**
- * The default {@link CertificateSource}: two PEM files, {@code qits.ingress.tls.cert-file} and
- * {@code qits.ingress.tls.key-file} ({@code QITS_TLS_CERT_FILE}, {@code QITS_TLS_KEY_FILE}).
+ * The default {@link CertificateSource}: the two PEM files the deployer names in {@code
+ * QITS_TLS_CERT_FILE} and {@code QITS_TLS_KEY_FILE}. Those two variables are the only place the
+ * paths come from.
  *
  * <p>Every {@code qits.ingress.tls.reload-period} it reads both files again and, when either
  * changed, tells its listeners. An unreadable file during a reload keeps the pair in service and
@@ -32,6 +36,12 @@ public class FileCertificateSource implements CertificateSource {
 
   @Inject IngressConfig config;
 
+  @ConfigProperty(name = DirectIngress.CERT_FILE)
+  Optional<String> certFile;
+
+  @ConfigProperty(name = DirectIngress.KEY_FILE)
+  Optional<String> keyFile;
+
   /** Looked up late: the key store is read while Vert.x itself is still being built. */
   @Inject Instance<Vertx> vertx;
 
@@ -43,7 +53,7 @@ public class FileCertificateSource implements CertificateSource {
 
   @Override
   public synchronized PemPair current() {
-    PemPair read = read(path(config.tls().certFile(), "cert-file"), path(config.tls().keyFile(), "key-file"));
+    PemPair read = read(path(certFile, DirectIngress.CERT_FILE), path(keyFile, DirectIngress.KEY_FILE));
     served = read;
     return read;
   }
@@ -72,7 +82,7 @@ public class FileCertificateSource implements CertificateSource {
     PemPair read;
     try {
       read =
-          read(path(config.tls().certFile(), "cert-file"), path(config.tls().keyFile(), "key-file"));
+          read(path(certFile, DirectIngress.CERT_FILE), path(keyFile, DirectIngress.KEY_FILE));
     } catch (RuntimeException unreadable) {
       LOG.warnf(
           "the TLS certificate files cannot be read (%s); the served pair stays",
@@ -95,12 +105,11 @@ public class FileCertificateSource implements CertificateSource {
     }
   }
 
-  private static Path path(java.util.Optional<String> configured, String key) {
+  private static Path path(Optional<String> configured, String variable) {
     String value = configured.orElse("").strip();
     if (value.isEmpty()) {
       throw new IllegalStateException(
-          "qits.ingress.tls.enabled is on, but qits.ingress.tls."
-              + key
+          variable
               + " names no file. The deployer sets QITS_TLS_CERT_FILE and QITS_TLS_KEY_FILE for"
               + " `tls: wildcard` in deployments.yml.");
     }
