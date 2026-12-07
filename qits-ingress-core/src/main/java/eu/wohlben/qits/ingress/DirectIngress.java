@@ -33,17 +33,30 @@ import org.eclipse.microprofile.config.spi.ConfigSource;
  * The docker realm and the session gate stay opt-in: a service turns them on in its own {@code
  * application.properties}, and they act only while the gate is on.
  *
- * <p>Ordinal {@value #ORDINAL}: above this jar's defaults (100), below {@code
- * application.properties} (250) and the environment (300). So a service can keep a part off in its
- * own file (qits-idp: {@code qits.ingress.auth.enabled=false}), and a setting can turn a part off
- * without a release. {@code QITS_INGRESS_TLS_ENABLED=false} keeps all of it off.
+ * <p><b>Every value here is a default; anything the service sets wins.</b> The ordinal is {@value
+ * #ORDINAL}: just above the defaults of Quarkus and of config mappings ({@code
+ * Integer.MIN_VALUE}), below every other source. That is the only place that holds in both builds.
+ * {@code application.properties} is read at 250 on the JVM, but a native image has no such source:
+ * Quarkus records the file at build time into "Runtime Values" at ordinal 0. Up to
+ * 2026.1207.130104 this source had ordinal 150, so on the JVM the service's file won and in the
+ * native image this source won (qits-idp's gate went on in production, against its own {@code
+ * qits.ingress.auth.enabled=false}).
+ *
+ * <p>So a service overrides a part with a line in its {@code application.properties}, an
+ * environment variable, a system property or a config source of its own, in either build.
+ * {@code QITS_INGRESS_TLS_ENABLED=false} keeps all of it off.
  *
  * <p>The decision is made from run-time values only, and no bean depends on it at build time. So
  * one build, the native image included, serves both modes.
  */
 public class DirectIngress implements ConfigSourceFactory {
 
-  static final int ORDINAL = 150;
+  /**
+   * Just above the defaults ({@code Integer.MIN_VALUE}): the values here must beat Quarkus' own
+   * defaults ({@code quarkus.http.ssl-port=8443}) and the mapping defaults ({@code
+   * qits.ingress.auth.enabled=false}), and nothing else.
+   */
+  static final int ORDINAL = Integer.MIN_VALUE + 1000;
 
   static final String NAME = "qits-ingress-core direct ingress";
 

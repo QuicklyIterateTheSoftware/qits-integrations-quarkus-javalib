@@ -126,6 +126,21 @@ class TlsTest {
         "the profile must not hand the build any deployer variable");
     var config = ConfigProvider.getConfig();
     assertEquals("qits-wildcard", config.getValue("quarkus.http.tls-configuration-name", String.class));
+    // 443 beats Quarkus' default 8443 although the library's source sits just above the defaults.
+    // The test framework sets the real port as a system property, so read the sources below it.
+    List<String> below = new java.util.ArrayList<>();
+    for (var source : config.getConfigSources()) {
+      String value = source.getValue("quarkus.http.ssl-port");
+      if (value != null && source.getOrdinal() < 400) {
+        below.add(source.getName() + "=" + value);
+      }
+    }
+    // Sources come highest ordinal first: the library's, then only Quarkus' defaults.
+    assertEquals(
+        List.of(
+            "PropertiesConfigSource[source=qits-ingress-core direct ingress]=443",
+            "DefaultValuesConfigSource=8443"),
+        below);
     assertEquals(Duration.ofSeconds(5), config.getValue("quarkus.shutdown.delay", Duration.class));
   }
 

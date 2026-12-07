@@ -1913,8 +1913,38 @@ service's own oidc tenant still validates the `Authorization: Bearer <JWT>` the 
 | Shutdown delay | 5 s: after SIGTERM the service keeps serving while readiness reports down. | `QITS_INGRESS_SHUTDOWN_DELAY=0s` |
 
 Settings are set with `qits deployments settings set` and apply on the next deploy. A service
-keeps a part off for good in its own `application.properties`, which wins over what direct
-ingress adds: qits-idp, which judges its own credentials, writes `qits.ingress.auth.enabled=false`.
+keeps a part off for good in its own `application.properties`: qits-idp, which judges its own
+credentials, writes `qits.ingress.auth.enabled=false`.
+
+**Everything direct ingress adds is a default, and anything the service sets wins**, in the JVM
+build and in the native image alike: a line in `application.properties`, an environment variable,
+a system property, or a config source of the service's own. `DirectIngress` sits just above the
+defaults of Quarkus and of config mappings (ordinal `Integer.MIN_VALUE + 1000`), so it beats only
+those (`quarkus.http.ssl-port=8443`, `qits.ingress.auth.enabled=false`).
+
+The two builds read `application.properties` differently, which is why the source sits that low.
+The JVM build reads the file at run time at ordinal 250. A native image has no such source: Quarkus
+records the file at build time into the source "Runtime Values", at ordinal 0. Up to
+2026.1207.130104 `DirectIngress` had ordinal 150, so the service's line won on the JVM and lost in
+the native image. That turned qits-idp's gate on in production while every JVM test showed it off.
+`NativeResolutionTest` resolves every key both ways.
+
+To see what a built image resolves, run it with the deployer's variables and a certificate pair,
+and read where each key came from (the form qits-idp proved on its released image; the image's
+entry point takes the trailing arguments):
+
+```sh
+docker run --rm -v <dir with a pair>:/run/qits/tls:ro \
+  -e QITS_TLS_CERT_FILE=/run/qits/tls/<crt> -e QITS_TLS_KEY_FILE=/run/qits/tls/<key> \
+  -e QITS_SERVED_HOSTS=<app>.qits.<domain> -e QITS_DOMAIN=<domain> <image> \
+  -Dquarkus.http.host=0.0.0.0 '-Dquarkus.log.category."io.smallrye.config".level=DEBUG' \
+  -Dsmallrye.config.log.values=true 2>&1 \
+  | grep -E '(qits.ingress.auth.enabled|qits.ingress.cors.enabled|qits.ingress.shutdown.delay|qits.ingress.hosts|quarkus.http.ssl-port|quarkus.http.tls-configuration-name|quarkus.shutdown.delay) was loaded'
+```
+
+A key the service sets must name the service's source ("Runtime Values" in the native image); a
+key it does not set names "qits-ingress-core direct ingress". A service that needs a database
+stops after these lines; that does not matter for the check.
 
 **Opt-in parts** stay off unless the service declares them in `application.properties`. They act
 only while the gate is on, so they do nothing behind the edge:
