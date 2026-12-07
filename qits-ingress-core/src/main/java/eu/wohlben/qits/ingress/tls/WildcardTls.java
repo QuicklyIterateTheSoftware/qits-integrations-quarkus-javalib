@@ -1,6 +1,7 @@
 package eu.wohlben.qits.ingress.tls;
 
 import eu.wohlben.qits.ingress.DirectIngress;
+import io.quarkus.arc.DefaultBean;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.tls.CertificateUpdatedEvent;
 import io.quarkus.tls.KeyStoreAndKeyCertOptions;
@@ -33,9 +34,15 @@ import org.jboss.logging.Logger;
  * the certificate at every start of an image built with it on, and a test profile that set it
  * would also be seen at build time.
  *
+ * <p>A {@link DefaultBean}: a service that still registers its own {@code KeyStoreProvider} named
+ * {@value #NAME} (qits-mirror-service up to 2026.1207.72920, {@code DirectTls}) keeps it, and this
+ * bean is dropped. Without that, Quarkus finds two providers for one TLS configuration and the
+ * service does not start, even with TLS off.
+ *
  * <p>A change in the source reloads the configuration and fires {@link CertificateUpdatedEvent},
  * on which the HTTP server swaps the certificate in place. Open connections keep the old one.
  */
+@DefaultBean
 @ApplicationScoped
 @Identifier(WildcardTls.NAME)
 public class WildcardTls implements KeyStoreProvider {

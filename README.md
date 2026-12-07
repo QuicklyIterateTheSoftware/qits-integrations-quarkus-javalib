@@ -2097,8 +2097,9 @@ certificate another way (qits-3258) provides its own `@ApplicationScoped` bean o
 TLS configuration and the in-place reload stay the same. It is asked only while direct ingress is
 on.
 
-Do not register a second `KeyStoreProvider` named `qits-wildcard`: `WildcardTls` always exists, and
-two key store beans with one name clash.
+`WildcardTls` is a default bean. A service that still registers its own `KeyStoreProvider` named
+`qits-wildcard` (qits-mirror-service up to 2026.1207.72920, `DirectTls`) keeps its own, and the
+library's steps aside. Delete such a provider when you adopt this version; nothing else changes.
 
 ---
 
