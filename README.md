@@ -1957,6 +1957,35 @@ only while the gate is on, so they do nothing behind the edge:
 - `qits.ingress.anonymous-paths=/api/public/*,/robots.txt`. Paths a caller may reach with no
   credential, besides health. Exact paths, or `/prefix/*` for the prefix and everything below it.
 
+## A service that keeps its own TLS port
+
+Quarkus' HTTP server has one TLS port. A service that needs it for something else keeps it, and
+opts in to a second TLS listener for the wildcard certificate. qits-certificates does: its key
+listener on 8443 serves its own platform-CA certificate to the deployer, which dials
+`https://<env>-qits-certificates:8443`.
+
+```properties
+qits.ingress.tls.separate-listener=true
+# The service's own TLS port, as before:
+quarkus.http.ssl-port=8443
+quarkus.http.tls-configuration-name=<its own TLS configuration>
+```
+
+With direct ingress on, `WildcardListener` then starts a Vert.x server on
+`qits.ingress.tls.separate-port` (443) with the TLS configuration `qits-wildcard`, and hands every
+request to Quarkus' root handler: the same router, filters, gate, graceful-shutdown count and
+endpoints as the other ports. It follows a renewal in place. `DirectIngress` sets neither
+`quarkus.http.ssl-port` nor `quarkus.http.tls-configuration-name`, and 421 is checked on the
+separate listener only, so the service's own TLS port keeps answering its own names (a wire alias).
+The gate still holds on every port, health and the anonymous paths open.
+
+The separate listener does not copy the HTTP server's own options (body and header limits, idle
+timeout, compression); it has Vert.x' defaults, HTTP/1.1 and HTTP/2 by ALPN. To tell on which port
+a request arrived, inject `WildcardListener` and ask `arrivedHere(request)`.
+
+Without the opt-in nothing of this exists: no listener, and the 421 check and the server keys are
+exactly as above. `SeparateListenerTest` and `NativeResolutionTest` cover it.
+
 ## Adopt qits-ingress-core: checklist
 
 - [ ] **Add the dependency.** The library and `qits-service-mock` have separate pins:
@@ -2102,6 +2131,8 @@ one under `QITS_DOMAIN` may offer the bearer; any other gets 403.
 | `QITS_SERVED_HOSTS` | none | Set by the deployer: the full names served, comma-separated. Becomes `qits.ingress.hosts`. |
 | `qits.ingress.tls.enabled` | `true` | `false` keeps all of direct ingress off. `true` turns nothing on by itself. |
 | `qits.ingress.tls.reload-period` | `1m` | How often the files are read for a renewal. |
+| `qits.ingress.tls.separate-listener` | `false` | `true`: the wildcard certificate gets a listener of its own, and the HTTP server's TLS port stays the service's. See "A service that keeps its own TLS port". |
+| `qits.ingress.tls.separate-port` | `443` | The separate listener's port. |
 | `qits.ingress.domain` | `${QITS_DOMAIN}` | The platform domain. idp, the login page and the CORS and cookie rules derive from it. |
 | `qits.ingress.auth.enabled` | `false`; `true` in direct ingress | The gate. |
 | `qits.ingress.anonymous-paths` | none | Paths open without a credential, besides health. |

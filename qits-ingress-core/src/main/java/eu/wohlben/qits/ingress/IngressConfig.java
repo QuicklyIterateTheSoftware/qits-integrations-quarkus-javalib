@@ -84,6 +84,21 @@ public interface IngressConfig {
     /** How often the file source looks for a new certificate. */
     @WithDefault("1m")
     Duration reloadPeriod();
+
+    /**
+     * Opt-in, for a service whose own TLS listener stays as it is (qits-certificates' key listener
+     * on 8443). {@code true}: the wildcard certificate is served by a listener of this module's
+     * own on {@link #separatePort}, which hands every request to the same router; {@link
+     * DirectIngress} then leaves {@code quarkus.http.ssl-port} and {@code
+     * quarkus.http.tls-configuration-name} alone, and 421 is checked on that listener only.
+     * {@code false}: the HTTP server's TLS port serves the wildcard certificate.
+     */
+    @WithDefault("false")
+    boolean separateListener();
+
+    /** The port of the separate listener. */
+    @WithDefault("443")
+    int separatePort();
   }
 
   /** Gate settings. */

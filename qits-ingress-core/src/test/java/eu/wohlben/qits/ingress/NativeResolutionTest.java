@@ -150,6 +150,47 @@ class NativeResolutionTest {
   }
 
   @Test
+  void theSeparateListenerLeavesTheServersOwnTlsPortInBothBuilds() {
+    // qits-certificates: its own key listener on 8443 with its own TLS configuration, and the
+    // opt-in in application.properties. The library then sets neither server key; the rest stays.
+    Map<String, String> file =
+        Map.of(
+            DirectIngress.SEPARATE_LISTENER, "true",
+            "quarkus.http.ssl-port", "8443",
+            "quarkus.http.tls-configuration-name", "own-tls");
+    for (Build build : Build.values()) {
+      SmallRyeConfig config = resolve(build, file, DEPLOYER);
+      assertEquals("8443", config.getRawValue("quarkus.http.ssl-port"), build.name());
+      assertEquals(
+          "own-tls", config.getRawValue("quarkus.http.tls-configuration-name"), build.name());
+      assertEquals(
+          false,
+          config.getConfigValue("quarkus.http.ssl-port").getSourceName().contains(DirectIngress.NAME),
+          build.name());
+      assertEquals("true", config.getRawValue(DirectIngress.SEPARATE_LISTENER), build.name());
+      assertEquals("true", config.getRawValue("qits.ingress.auth.enabled"), build.name());
+      assertEquals("svc.qits.example.test", config.getRawValue("qits.ingress.hosts"), build.name());
+
+      // Opted in with no TLS port of its own: the library still sets none, so the HTTP server
+      // keeps Quarkus' default and no TLS configuration, and 443 is the separate listener's alone.
+      SmallRyeConfig bare = resolve(build, Map.of(DirectIngress.SEPARATE_LISTENER, "true"), DEPLOYER);
+      assertEquals("8443", bare.getRawValue("quarkus.http.ssl-port"), build.name());
+      assertEquals(null, bare.getRawValue("quarkus.http.tls-configuration-name"), build.name());
+    }
+  }
+
+  @Test
+  void theSeparateListenerIsOffUnlessTheServiceSaysTrue() {
+    for (Build build : Build.values()) {
+      for (String value : new String[] {"false", "", "yes"}) {
+        SmallRyeConfig config =
+            resolve(build, Map.of(DirectIngress.SEPARATE_LISTENER, value), DEPLOYER);
+        assertEquals("443", config.getRawValue("quarkus.http.ssl-port"), build + " " + value);
+      }
+    }
+  }
+
+  @Test
   void theReleasedOrdinalLostToTheNativeFile() {
     // 2026.1207.130104 and before: the source at 150. On the JVM the file (250) won; in the native
     // image the source beat the file (0). This is what turned qits-idp's gate on.
