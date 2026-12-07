@@ -1979,9 +1979,14 @@ endpoints as the other ports. It follows a renewal in place. `DirectIngress` set
 separate listener only, so the service's own TLS port keeps answering its own names (a wire alias).
 The gate still holds on every port, health and the anonymous paths open.
 
-The separate listener does not copy the HTTP server's own options (body and header limits, idle
-timeout, compression); it has Vert.x' defaults, HTTP/1.1 and HTTP/2 by ALPN. To tell on which port
-a request arrived, inject `WildcardListener` and ask `arrivedHere(request)`.
+The separate listener is no softer than the HTTP server's own TLS port. Its options are the ones
+Quarkus builds for that port from `quarkus.http.*` (idle timeout, header and initial-line limits,
+HTTP/2 settings, compression, ALPN), with only the key and certificate swapped and no client
+certificate asked. `quarkus.http.limits.max-connections` caps its connections, counted on this
+listener alone. The body size limit and the gate sit on the router, so they hold here as on every
+port. Supported WebSocket subprotocols are read from
+`quarkus.websockets-next.server.supported-subprotocols`. To tell on which port a request arrived,
+inject `WildcardListener` and ask `arrivedHere(request)`.
 
 Without the opt-in nothing of this exists: no listener, and the 421 check and the server keys are
 exactly as above. `SeparateListenerTest` and `NativeResolutionTest` cover it.

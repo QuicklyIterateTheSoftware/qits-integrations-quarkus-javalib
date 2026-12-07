@@ -22,7 +22,11 @@ public class SeparateListenerProfile implements QuarkusTestProfile {
         "quarkus.http.tls-configuration-name", OWN_TLS,
         "qits.ingress.anonymous-paths", "/public/*",
         "qits.ingress.tls.reload-period", "1s",
-        "qits.ingress.idp.retry-window", "1s");
+        "qits.ingress.idp.retry-window", "1s",
+        // Limits the separate listener must share with the HTTP server's own ports.
+        "quarkus.http.idle-timeout", "2S",
+        "quarkus.http.limits.max-header-size", "4K",
+        "quarkus.http.limits.max-body-size", "1K");
   }
 
   @Override

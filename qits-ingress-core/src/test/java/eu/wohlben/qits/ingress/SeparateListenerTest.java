@@ -13,6 +13,7 @@ import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpMethod;
+import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpVersion;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.net.SocketAddress;
@@ -52,6 +53,20 @@ class SeparateListenerTest {
 
   private Answer send(int port, boolean ssl, String host, HttpVersion version, String path, String authorization)
       throws Exception {
+    return send(port, ssl, host, version, HttpMethod.GET, path, authorization, null, null);
+  }
+
+  private Answer send(
+      int port,
+      boolean ssl,
+      String host,
+      HttpVersion version,
+      HttpMethod method,
+      String path,
+      String authorization,
+      String extraHeader,
+      String body)
+      throws Exception {
     HttpClient client =
         vertx.createHttpClient(
             new HttpClientOptions()
@@ -65,11 +80,17 @@ class SeparateListenerTest {
     if (authorization != null) {
       headers.add("Authorization", authorization);
     }
+    if (extraHeader != null) {
+      headers.add("X-Padding", extraHeader);
+    }
+    if (body != null) {
+      headers.add("Content-Type", "text/plain");
+    }
     try {
       return client
           .request(
               new RequestOptions()
-                  .setMethod(HttpMethod.GET)
+                  .setMethod(method)
                   .setServer(SocketAddress.inetSocketAddress(port, own.getHost()))
                   .setHost(host)
                   .setPort(port)
@@ -77,8 +98,7 @@ class SeparateListenerTest {
                   .setHeaders(headers))
           .compose(
               request ->
-                  request
-                      .send()
+                  (body == null ? request.send() : request.send(body))
                       .map(
                           response -> {
                             BigInteger serial = null;
@@ -178,5 +198,104 @@ class SeparateListenerTest {
     assertEquals(
         BigInteger.valueOf(SeparateListenerResource.OWN_SERIAL),
         ownTls("localhost", "/public/ping", null).serial());
+  }
+
+  // --- no softer than the HTTP server's own TLS port --------------------------------------------
+
+  @Test
+  void theListenerTakesTheHttpServersLimits() {
+    HttpServerOptions options = listener.startedWith();
+    long idle = options.getIdleTimeoutUnit().toMillis(options.getIdleTimeout());
+    assertTrue(idle > 0, "an idle timeout is set");
+    assertEquals(
+        ConfigProvider.getConfig().getValue("quarkus.http.idle-timeout", java.time.Duration.class).toMillis(),
+        idle);
+    assertEquals(4096, options.getMaxHeaderSize());
+    assertEquals(io.vertx.core.http.ClientAuth.NONE, options.getClientAuth());
+  }
+
+  @Test
+  void anIdleConnectionIsClosedOnBothTlsPortsAlike() throws Exception {
+    long ownClosed = idleUntilClosed(own.getPort());
+    long wildcardClosed = idleUntilClosed(listener.port());
+    // quarkus.http.idle-timeout=2S in the profile: both close after it, neither stays open.
+    assertTrue(ownClosed >= 1_500 && ownClosed < 8_000, "own " + ownClosed);
+    assertTrue(wildcardClosed >= 1_500 && wildcardClosed < 8_000, "wildcard " + wildcardClosed);
+  }
+
+  @Test
+  void anOversizedHeaderIsRefusedOnBothTlsPortsAlike() throws Exception {
+    String padding = "x".repeat(6_000);
+    int ownStatus =
+        send(own.getPort(), true, "localhost", HttpVersion.HTTP_1_1, HttpMethod.GET, "/public/ping", null, padding, null)
+            .status();
+    int wildcardStatus =
+        send(listener.port(), true, TlsProfile.HOST, HttpVersion.HTTP_1_1, HttpMethod.GET, "/public/ping", null, padding, null)
+            .status();
+    assertEquals(431, ownStatus);
+    assertEquals(ownStatus, wildcardStatus);
+  }
+
+  @Test
+  void anOversizedBodyIsRefusedOnEveryPortAlike() throws Exception {
+    String jwt = "Bearer " + idp.token().audience("qits-platform").mint();
+    String body = "y".repeat(2_048);
+    int plainStatus =
+        send(plain.getPort(), false, "localhost", HttpVersion.HTTP_1_1, HttpMethod.POST, "/api/echo", jwt, null, body)
+            .status();
+    int wildcardStatus =
+        send(listener.port(), true, TlsProfile.HOST, HttpVersion.HTTP_1_1, HttpMethod.POST, "/api/echo", jwt, null, body)
+            .status();
+    assertEquals(413, plainStatus);
+    assertEquals(plainStatus, wildcardStatus);
+    assertEquals(
+        200,
+        send(listener.port(), true, TlsProfile.HOST, HttpVersion.HTTP_1_1, HttpMethod.POST, "/api/echo", jwt, null, "small")
+            .status());
+  }
+
+  @Test
+  void anAnonymousRequestGetsTheSameAnswerAsOnThePlainPort() throws Exception {
+    Answer onPlain = send(plain.getPort(), false, TlsProfile.HOST, HttpVersion.HTTP_1_1, "/api/echo", null);
+    Answer onWildcard = wildcard(TlsProfile.HOST, "/api/echo", null);
+    assertEquals(401, onPlain.status());
+    assertEquals(onPlain.status(), onWildcard.status());
+    assertEquals(
+        onPlain.challenges().stream().map(c -> c.replace(":" + plain.getPort(), ":<port>")).toList(),
+        onWildcard.challenges().stream().map(c -> c.replace(":" + listener.port(), ":<port>")).toList());
+  }
+
+  /** Milliseconds until the server closes a TLS connection that sends nothing after the handshake. */
+  private long idleUntilClosed(int port) throws Exception {
+    javax.net.ssl.SSLContext context = javax.net.ssl.SSLContext.getInstance("TLS");
+    context.init(
+        null,
+        new javax.net.ssl.TrustManager[] {
+          new javax.net.ssl.X509TrustManager() {
+            @Override
+            public void checkClientTrusted(X509Certificate[] chain, String type) {}
+
+            @Override
+            public void checkServerTrusted(X509Certificate[] chain, String type) {}
+
+            @Override
+            public X509Certificate[] getAcceptedIssuers() {
+              return new X509Certificate[0];
+            }
+          }
+        },
+        null);
+    try (javax.net.ssl.SSLSocket socket =
+        (javax.net.ssl.SSLSocket) context.getSocketFactory().createSocket(own.getHost(), port)) {
+      socket.setSoTimeout(15_000);
+      socket.startHandshake();
+      long started = System.currentTimeMillis();
+      try {
+        socket.getInputStream().read();
+      } catch (java.io.IOException closed) {
+        // a reset or a close alert: closed all the same
+      }
+      return System.currentTimeMillis() - started;
+    }
   }
 }
