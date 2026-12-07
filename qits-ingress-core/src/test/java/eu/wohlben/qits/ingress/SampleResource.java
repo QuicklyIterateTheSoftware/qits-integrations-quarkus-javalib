@@ -4,6 +4,7 @@ import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -41,6 +42,13 @@ public class SampleResource {
   @Produces(MediaType.APPLICATION_JSON)
   public Map<String, String> echoBody(String body, @Context HttpHeaders headers) {
     return echoed(headers, body);
+  }
+
+  @GET
+  @Path("api/packument/{name: .+}")
+  @Produces(MediaType.TEXT_PLAIN)
+  public String packument(@PathParam("name") String name) {
+    return "packument:" + name;
   }
 
   @GET

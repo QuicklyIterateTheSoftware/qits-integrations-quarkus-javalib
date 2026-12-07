@@ -534,6 +534,23 @@ class GateTest {
   }
 
   @Test
+  void anAuthenticatedNpmScopedNameWithAnEscapedSlashReachesTheResource() {
+    given()
+        .urlEncodingEnabled(false)
+        .header("Authorization", "Bearer " + platformJwt("qits:agent"))
+        .get("/api/packument/@scope%2fname")
+        .then()
+        .statusCode(200)
+        .body(containsString("packument:"))
+        .body(containsString("scope"));
+  }
+
+  @Test
+  void anAnonymousNpmScopedNameUnderAnAnonymousPrefixStillNeedsACredential() {
+    given().urlEncodingEnabled(false).get("/public/@a%2fb").then().statusCode(401);
+  }
+
+  @Test
   void aCookieWriteFromAPageUnderTheDomainPasses() {
     idp.service()
         .stub("POST", "/idp/api/sessions/introspect", Map.of("userId", "u-1", "username", "operator"));

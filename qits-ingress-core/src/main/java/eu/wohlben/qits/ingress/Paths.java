@@ -3,6 +3,7 @@ package eu.wohlben.qits.ingress;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
  * Path rules for the anonymous carve-outs.
@@ -14,6 +15,13 @@ import java.util.Optional;
  * not exempt; it meets the credential check.
  */
 final class Paths {
+
+  /**
+   * One npm scoped package name as a single path segment, {@code @scope%2fname}. npm, pnpm and yarn
+   * ask for a scoped packument that way: the registry protocol writes the slash escaped (qits-3325).
+   */
+  private static final Pattern NPM_SCOPED =
+      Pattern.compile("@[A-Za-z0-9][A-Za-z0-9._~-]*%2[Ff][A-Za-z0-9][A-Za-z0-9._~-]*");
 
   private Paths() {}
 
@@ -134,14 +142,27 @@ final class Paths {
    * Whether a raw path holds a dot segment (literal or escaped) or an escaped slash or backslash.
    * The gate refuses such a path with 400 before any matching, so the matcher and the router can
    * never read two different paths out of one request.
+   *
+   * <p>One escaped slash is not ambiguous: a path segment that is exactly one npm scoped name,
+   * {@code @scope%2fname}, because that is how the registry protocol asks for a scoped packument
+   * and refusing it broke every scoped package (qits-3325). It stays sound because {@link
+   * #canonical} still refuses every {@code %2f}, so such a path can never match an anonymous or
+   * session carve-out and always meets the credential check. A {@code %5c} or a backslash is
+   * refused even inside a segment that looks scoped.
    */
   static boolean ambiguous(String raw) {
     if (raw == null) {
       return false;
     }
     String lower = raw.toLowerCase(java.util.Locale.ROOT);
-    if (lower.contains("%2f") || lower.contains("%5c") || raw.indexOf('\\') >= 0) {
+    if (lower.contains("%5c") || raw.indexOf('\\') >= 0) {
       return true;
+    }
+    for (String segment : raw.split("/", -1)) {
+      if (segment.toLowerCase(java.util.Locale.ROOT).contains("%2f")
+          && !NPM_SCOPED.matcher(segment).matches()) {
+        return true;
+      }
     }
     for (String segment : lower.split("/", -1)) {
       String dots = segment.replace("%2e", ".");

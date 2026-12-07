@@ -35,7 +35,10 @@ import org.jboss.logging.Logger;
  *
  * <p>Anonymous paths match exactly, or by a declared {@code /prefix/*} on a segment boundary, and
  * only on a canonical spelling. A path with a dot segment or an escaped slash is refused with 400
- * before any matching, so the matcher and the router never disagree.
+ * before any matching, so the matcher and the router never disagree. The one exception is a segment
+ * that is exactly an npm scoped name, {@code @scope%2fname}, which is how npm asks for a scoped
+ * packument (qits-3325). It passes the 400 but is never canonical, so it never matches an anonymous
+ * or session path and always needs a credential.
  *
  * <p>A credential is always held to every rule, also on an anonymous path: junk in {@code
  * Authorization} is never a way past the gate. Every request that passes has its {@code X-Qits-*}

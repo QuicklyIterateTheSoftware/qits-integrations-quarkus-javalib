@@ -2025,7 +2025,10 @@ erases a credential on a 401.
 
 The gate also strips every `X-Qits-*` header, unless the caller presented a `qits:system` JWT
 itself. It answers 400 for a path with a dot segment (`/a/../b`, `%2e%2e`) or an escaped slash
-(`%2F`, `%5C`), so the gate and the router can never read two paths out of one request.
+(`%2F`, `%5C`), so the gate and the router can never read two paths out of one request. The one
+exception is an npm scoped name as a whole path segment, `@scope%2fname`, which is how npm asks for
+a scoped packument: it passes the 400 but never matches an anonymous or session path, so it always
+needs a credential.
 
 The gate can also be turned on without TLS, with `qits.ingress.auth.enabled=true` in
 `application.properties`. It then holds behind the edge too.

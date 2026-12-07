@@ -60,12 +60,34 @@ class PathsTest {
             "/public%2fx",
             "/public%5Cx",
             "/public\\x",
-            "/..")) {
+            "/..",
+            "/a%2fb",
+            "/@a%2fb%2fc",
+            "/@a%2f..",
+            "/x@a%2fb",
+            "/@a%2fb%5c")) {
       assertTrue(Paths.ambiguous(refused), refused);
     }
     for (String fine : List.of("/public/x", "/a.b/c..d", "/v2/x/manifests/3%3A1", "/")) {
       assertFalse(Paths.ambiguous(fine), fine);
     }
+  }
+
+  @Test
+  void anNpmScopedNameWithAnEscapedSlashIsNotAmbiguous() {
+    for (String scoped :
+        List.of(
+            "/npm/npmjs/@cyclonedx%2fcdxgen",
+            "/npm/npmjs/@cyclonedx%2Fcdxgen",
+            "/artifacts/npm/npm/@qits%2fangular")) {
+      assertFalse(Paths.ambiguous(scoped), scoped);
+    }
+  }
+
+  @Test
+  void anNpmScopedNameIsNeverCanonicalAndNeverMatchesACarveOut() {
+    assertFalse(Paths.canonical("/npm/npmjs/@cyclonedx%2fcdxgen"));
+    assertFalse(Paths.matches("/public/@a%2fb", List.of("/public/*")));
   }
 
   @Test
