@@ -41,6 +41,10 @@ final class FakePublic implements AutoCloseable {
   final AtomicInteger refuseNext = new AtomicInteger();
   final AtomicInteger handshakes = new AtomicInteger();
   volatile boolean draining;
+  /** Every session that was granted a claim, in order. */
+  final List<Yamux> claimed = new CopyOnWriteArrayList<>();
+  /** While set, every granted claim is followed at once by goaway: a host that makes clients redial. */
+  volatile boolean goawayOnClaim;
   /** While set, the sessions write nothing: a peer gone silent. */
   final java.util.concurrent.atomic.AtomicBoolean mute = new java.util.concurrent.atomic.AtomicBoolean();
 
@@ -125,7 +129,11 @@ final class FakePublic implements AutoCloseable {
             y.close();
           } else {
             holder.set(new Holder(y, m));
+            claimed.add(y);
             send(control, new Message("claimed", m.prefixes(), null, null, "fake-" + port(), null, null, null));
+            if (goawayOnClaim) {
+              send(control, Message.of(Message.GOAWAY));
+            }
           }
         } else if (Message.RELEASE.equals(m.op())) {
           holder.compareAndSet(holderOf(y), null);
@@ -174,6 +182,17 @@ final class FakePublic implements AutoCloseable {
   /** The task is stopping: goaway on every control stream, new claims refused. */
   void goaway() throws IOException {
     draining = true;
+    for (Yamux.Stream c : controls) {
+      try {
+        send(c, Message.of(Message.GOAWAY));
+      } catch (IOException ignored) {
+        // that session is gone
+      }
+    }
+  }
+
+  /** goaway on every control stream, but new claims are still granted. */
+  void goawayAndKeepGranting() throws IOException {
     for (Yamux.Stream c : controls) {
       try {
         send(c, Message.of(Message.GOAWAY));

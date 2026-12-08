@@ -230,23 +230,23 @@ final class PublicExchange {
         throw new IOException("the body ended early");
       }
       int semi = line.indexOf(';');
-      String hex = (semi >= 0 ? line.substring(0, semi) : line).strip();
-      long size;
-      try {
-        if (hex.isEmpty() || hex.length() > 15) {
-          throw new NumberFormatException();
-        }
-        size = Long.parseLong(hex, 16);
-      } catch (NumberFormatException e) {
-        throw new Refused(400, "400 bad chunk");
+      String hex = semi >= 0 ? line.substring(0, semi) : line;
+      // Hex digits only: no sign, no space, 1 to 15 digits, so the size is never negative.
+      if (!CHUNK_SIZE.matcher(hex).matches()) {
+        throw new Refused(400, "400 bad chunk size");
+      }
+      long size = Long.parseLong(hex, 16);
+      if (size < 0) {
+        throw new Refused(400, "400 bad chunk size");
       }
       if (size == 0) {
         break;
       }
-      total += size;
-      if (total > guard.maxBodyBytes()) {
+      // Checked before adding, so no sum can overflow past the bound.
+      if (size > guard.maxBodyBytes() - total) {
         throw new Refused(413, "413 request body too large");
       }
+      total += size;
       byte[] sizeLine = (Long.toHexString(size) + "\r\n").getBytes(StandardCharsets.US_ASCII);
       write(to, sizeLine, 0, sizeLine.length);
       long left = size;
@@ -277,6 +277,8 @@ final class PublicExchange {
   }
 
   private static final byte[] CRLF = {'\r', '\n'};
+  private static final java.util.regex.Pattern CHUNK_SIZE =
+      java.util.regex.Pattern.compile("[0-9a-fA-F]{1,15}");
   private static final byte[] LAST_CHUNK = "0\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
 
   /** The parsed head. */

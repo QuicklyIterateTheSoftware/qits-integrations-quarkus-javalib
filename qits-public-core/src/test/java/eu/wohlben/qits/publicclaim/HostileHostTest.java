@@ -473,6 +473,71 @@ class HostileHostTest {
     }
   }
 
+  /** qits-3523 review: a chunk size is hex digits only, and no size slips past the body bound. */
+  @Test
+  void aChunkSizeThatIsNotPlainHexIsRefused() throws Exception {
+    guard = new Guard(null, null, 0, 1024, null, null, null, 0, 0);
+    Yamux y = claimed();
+    for (String size : List.of("-1", "+5", "7fffffffffffffff", " 5", "5 ", "", "10000000000000000", "0x5")) {
+      String raw = "POST /svc/api/public/x HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+          + size + "\r\nabcde\r\n0\r\n\r\n";
+      assertEquals(400, status(send(y, raw)), "size '" + size + "'");
+    }
+    // Two chunks within the 15 digits whose sum passes the bound.
+    String two = "POST /svc/api/public/x HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+        + "200\r\n" + "a".repeat(512) + "\r\nfffffffffffffff\r\nabc\r\n0\r\n\r\n";
+    assertEquals(413, status(send(y, two)));
+    Thread.sleep(200);
+    for (Seen s : seen) {
+      assertTrue(s.body().length <= 1024, "the service read " + s.body().length + " bytes");
+    }
+  }
+
+  /** A goaway that makes the client dial again gives the host no second stream cap. */
+  @Test
+  void theStreamCapIsSharedByEverySession() throws Exception {
+    guard = new Guard(null, null, 0, 0, null, null, null, 2, 0);
+    hold = new CountDownLatch(1);
+    Yamux first = claimed();
+    fake.goawayAndKeepGranting();
+    PublicClaimClientTest.eventually("a second session", () -> fake.claimed.size() == 2);
+    Yamux second = fake.claimed.get(1);
+    for (int i = 0; i < 2; i++) {
+      Yamux.Stream s = first.open();
+      byte[] b = get("/svc/api/public/x").getBytes(StandardCharsets.US_ASCII);
+      s.write(b, 0, b.length);
+    }
+    PublicClaimClientTest.eventually("both in the service", () -> seen.size() == 2);
+    // The service holds every request, so a refused stream and a held one both stay silent;
+    // what tells them apart is whether the service saw it.
+    assertEquals("", send(second, get("/svc/api/public/x"), Duration.ofSeconds(1)));
+    assertEquals(2, seen.size(), "a third stream reached the service over a shared cap of 2");
+    hold.countDown();
+  }
+
+  /** A host that answers every claim with goaway cannot make the client spin or pile up sessions. */
+  @Test
+  void goawayRedialsBackOffAndAtMostTwoSessionsLive() throws Exception {
+    fake = new FakePublic(publicCa, anchors, 0);
+    closing.add(fake);
+    fake.goawayOnClaim = true;
+    PublicClaimClient c =
+        new PublicClaimClient(
+            new PublicClaimClient.Options(
+                List.of("/svc/api/public"), "127.0.0.1", fake.port(), FakePublic.NAME,
+                anchors.workload("svc").keyManager(), publicCa.trust(), "svc", "1", "svc-host", null,
+                () -> service.getAddress().getPort(), Duration.ofMillis(50), Duration.ofSeconds(1),
+                Duration.ofSeconds(2), Duration.ofMillis(50), Duration.ofMillis(400), null, null));
+    closing.add(c::stop);
+    c.start();
+    Thread.sleep(2_000);
+    int claims = c.claimsGranted();
+    // 50, 100, 200, 400, 400 ... ms: about 7 dials in 2 s; without a backoff, hundreds.
+    assertTrue(claims >= 2 && claims <= 10, claims + " claims in 2 s");
+    PublicClaimClientTest.eventually("at most two live sessions",
+        () -> fake.claimed.stream().filter(y -> !y.isClosed()).count() <= PublicClaimClient.MAX_SESSIONS);
+  }
+
   /** A data frame whose length is the peer's lie ends the session; nothing is allocated for it. */
   @Test
   void aHugeDataFrameEndsTheSessionWithoutAllocating() throws Exception {

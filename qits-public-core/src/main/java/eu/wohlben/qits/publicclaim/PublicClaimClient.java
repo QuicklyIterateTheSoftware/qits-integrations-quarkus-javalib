@@ -135,6 +135,15 @@ public final class PublicClaimClient {
   private final Options options;
   private final SSLContext tls;
   private final Set<Live> sessions = ConcurrentHashMap.newKeySet();
+
+  /**
+   * The stream caps, one for the whole client: a host that sends goaway and makes the client dial
+   * again does not get a fresh cap per session.
+   */
+  private final StreamGate gate;
+
+  /** Live sessions at most: the current one and one that serves on after its goaway. */
+  static final int MAX_SESSIONS = 2;
   private final AtomicBoolean stopping = new AtomicBoolean();
   private final AtomicInteger claims = new AtomicInteger();
   private final Object pause = new Object();
@@ -142,6 +151,7 @@ public final class PublicClaimClient {
 
   public PublicClaimClient(Options options) {
     this.options = options;
+    this.gate = new StreamGate(options.guard().maxStreams(), options.guard().streamsPerSecond());
     try {
       TrustManager trust = options.trustManager();
       if (trust == null) {
@@ -202,18 +212,21 @@ public final class PublicClaimClient {
     }
   }
 
+  /**
+   * Every new dial waits the backoff, also after a goaway: firstBackoff is the floor, so a host
+   * that answers each claim with goaway cannot make the client spin. The backoff doubles up to
+   * maxBackoff, and starts again from the floor only after a session that lasted maxBackoff.
+   */
   private void run() {
     Duration backoff = options.firstBackoff();
     while (!stopping.get()) {
+      long started = System.nanoTime();
       Outcome outcome = session();
       if (stopping.get()) {
         return;
       }
-      if (outcome == Outcome.GOAWAY) {
-        backoff = options.firstBackoff();
-        continue;
-      }
-      if (outcome == Outcome.CLAIMED_THEN_LOST) {
+      boolean lasted = System.nanoTime() - started >= options.maxBackoff().toNanos();
+      if (outcome != Outcome.FAILED && lasted) {
         backoff = options.firstBackoff();
       }
       synchronized (pause) {
@@ -254,6 +267,7 @@ public final class PublicClaimClient {
           new Yamux(socket.getInputStream(), socket.getOutputStream(), socket, true, y -> live.ended());
       live.control = live.yamux.open();
       sessions.add(live);
+      capSessions(live);
       if (stopping.get()) {
         close(live, socket);
         return Outcome.FAILED;
@@ -385,9 +399,27 @@ public final class PublicClaimClient {
     }
   }
 
+  /** Closes the oldest sessions beyond {@link #MAX_SESSIONS}; the newest is kept. */
+  private void capSessions(Live newest) {
+    while (sessions.size() > MAX_SESSIONS) {
+      Live oldest = null;
+      for (Live l : sessions) {
+        if (l != newest && (oldest == null || l.seq < oldest.seq)) {
+          oldest = l;
+        }
+      }
+      if (oldest == null) {
+        return;
+      }
+      LOG.warnf(
+          "more than %d sessions with qits-public; the oldest is closed", MAX_SESSIONS);
+      sessions.remove(oldest);
+      oldest.yamux.close();
+    }
+  }
+
   private void accept(Live live) {
     Guard guard = options.guard();
-    StreamGate gate = new StreamGate(guard.maxStreams(), guard.streamsPerSecond());
     try {
       Yamux.Stream s;
       while ((s = live.yamux.accept()) != null) {
@@ -463,7 +495,10 @@ public final class PublicClaimClient {
   }
 
   /** One session's state. */
+  private final AtomicInteger nextSeq = new AtomicInteger();
+
   private final class Live {
+    final int seq = nextSeq.incrementAndGet();
     volatile Yamux yamux;
     volatile Yamux.Stream control;
     volatile boolean claimed;

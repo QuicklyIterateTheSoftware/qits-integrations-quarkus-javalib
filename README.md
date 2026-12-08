@@ -2210,9 +2210,12 @@ declares public paths in `.config/qits/public.yml` claims them on qits-public, a
   each request, checks it (see [What reaches the service](#what-reaches-the-service)) and sends
   exactly one well-formed HTTP/1.1 request, built anew, with `Connection: close`. The service's
   answer is copied back. So the service's own filters and auth see it like any request.
-- **`goaway`** (the qits-public task is stopping): a new session is dialled at once and the old one
-  serves on until qits-public ends it, so a qits-public release fails no request.
-- **A lost or refused session** is dialled again after 0.5 s, doubling to 30 s. A ping every 30 s,
+- **`goaway`** (the qits-public task is stopping): a new session is dialled after the backoff and
+  the old one serves on until qits-public ends it, so a qits-public release fails no request. At
+  most two sessions live (the current one and one draining); a third closes the oldest.
+- **A lost or refused session, and a goaway,** are dialled again after 0.5 s, doubling to 30 s;
+  the backoff starts again from 0.5 s only after a session that lasted 30 s. So a host that answers
+  every claim with goaway cannot make the client spin. A ping every 30 s,
   as Go's yamux sends, notices a peer that stopped answering (10 s) without waiting for TCP.
 - **Shutdown:** at the start of Quarkus' shutdown delay (or at shutdown without one) it sends
   `release`, takes requests for 1 s more, finishes in-flight ones up to 20 s, then closes.
@@ -2271,7 +2274,8 @@ qits-public may open any number of streams and send any bytes on them. Per strea
   Transfer-Encoding, two Content-Lengths, any Transfer-Encoding but `chunked`, and a `Trailer`
   header.
 - **reads one request and nothing after it**: no pipelining, no keep-alive. A chunked body is
-  decoded and sent chunked again; trailers sent without a `Trailer` header are dropped.
+  decoded and sent chunked again (a chunk size is 1 to 15 hex digits, nothing else: no sign, no
+  space; 400 otherwise); trailers sent without a `Trailer` header are dropped.
 - **forwards an allowlist of headers**: `Accept`, `Accept-Charset`, `Accept-Encoding`,
   `Accept-Language`, `Authorization`, `Cache-Control`, `Pragma`, `Content-Type`,
   `Content-Encoding`, `Content-Language`, `Cookie`, `User-Agent`, `Origin`, `Referer`,
@@ -2285,7 +2289,8 @@ qits-public may open any number of streams and send any bytes on them. Per strea
 - **sets** `Host` and `X-Forwarded-Host` to the public name (`qits.public.public-host`),
   `X-Forwarded-Proto: https`, `X-Qits-Public-Prefix` to the matched prefix, `Content-Length` or
   `Transfer-Encoding: chunked` from the parsed body, and `Connection: close`.
-- **holds the bounds** below. Beyond a stream cap the stream is reset and a WARN `refused streams
+- **holds the bounds** below. The stream caps hold for the whole client, across every session.
+  Beyond a stream cap the stream is reset and a WARN `refused streams
   from qits-public over the cap` is logged at most once a second, with `cap` (`concurrent` or
   `rate`), `refused`, `active` and the caps.
 
