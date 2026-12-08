@@ -198,7 +198,11 @@ class HostileHostTest {
             "/svc/api/public//x",
             "/svc/api/public/a%00b",
             "/svc/api/public/%zz",
-            "/svc/api/public/a\\b")) {
+            "/svc/api/public/a\\b",
+            "/svc/api/public/%252e%252e/admin",
+            "/svc/api/public/a%252fb",
+            "/svc/api/public/%c0%ae%c0%ae/x",
+            "/svc/api/public/%ff")) {
       assertEquals(400, status(send(y, get(path))), path);
     }
     assertEquals(List.of(), seen);
@@ -573,6 +577,99 @@ class HostileHostTest {
     p.peerOut.flush();
     PublicClaimClientTest.eventually("ten resets", () -> p.resets() == 10);
     assertFalse(p.yamux.isClosed());
+  }
+
+  static void frame(java.io.OutputStream out, byte type, int flags, int id, int length) throws IOException {
+    ByteBuffer f = ByteBuffer.allocate(12);
+    f.put((byte) 0).put(type).putShort((short) flags).putInt(id).putInt(length);
+    out.write(f.array());
+  }
+
+  /** Second review: one-byte data frames cost their bytes, and a flood of them ends the session. */
+  @Test
+  void tinyDataFramesEndTheSession() throws Exception {
+    PipedSession p = new PipedSession();
+    frame(p.peerOut, Yamux.WINDOW_UPDATE, Yamux.SYN, 2, 0);
+    for (int i = 0; i < 4 * Yamux.SMALL_FRAME_GRACE; i++) {
+      frame(p.peerOut, Yamux.DATA, 0, 2, 1);
+      p.peerOut.write('x');
+    }
+    p.peerOut.flush();
+    PublicClaimClientTest.eventually("the session ended", p.yamux::isClosed);
+    assertTrue(String.valueOf(p.yamux.cause()).contains("data frames"), String.valueOf(p.yamux.cause()));
+  }
+
+  @Test
+  void dataInTinyFramesArrivesWhole() throws Exception {
+    PipedSession p = new PipedSession();
+    frame(p.peerOut, Yamux.WINDOW_UPDATE, Yamux.SYN, 2, 0);
+    for (int i = 0; i < 1000; i++) {
+      frame(p.peerOut, Yamux.DATA, 0, 2, 1);
+      p.peerOut.write('a' + i % 26);
+    }
+    frame(p.peerOut, Yamux.DATA, 0, 2, 100_000);
+    p.peerOut.write(new byte[100_000]);
+    p.peerOut.flush();
+    Yamux.Stream s = p.yamux.accept();
+    byte[] got = s.input().readNBytes(101_000);
+    for (int i = 0; i < 1000; i++) {
+      assertEquals('a' + i % 26, got[i]);
+    }
+    assertFalse(p.yamux.isClosed());
+  }
+
+  @Test
+  void aPingFloodEndsTheSession() throws Exception {
+    PipedSession p = new PipedSession();
+    for (int i = 0; i < 200; i++) {
+      frame(p.peerOut, Yamux.PING, Yamux.SYN, 0, i);
+    }
+    p.peerOut.flush();
+    PublicClaimClientTest.eventually("the session ended", p.yamux::isClosed);
+    assertTrue(String.valueOf(p.yamux.cause()).contains("pings"), String.valueOf(p.yamux.cause()));
+  }
+
+  /** A peer that stops reading: pings do not stall the reader, and a stalled write ends the session. */
+  @Test
+  void aPeerThatStopsReadingCannotWedgeTheSession() throws Exception {
+    java.io.PipedOutputStream peerOut = new java.io.PipedOutputStream();
+    java.io.PipedInputStream in = new java.io.PipedInputStream(peerOut, 1 << 20);
+    CountDownLatch never = new CountDownLatch(1);
+    java.io.OutputStream stuck =
+        new java.io.OutputStream() {
+          @Override
+          public void write(int b) throws IOException {
+            write(new byte[] {(byte) b}, 0, 1);
+          }
+
+          @Override
+          public void write(byte[] b, int off, int len) throws IOException {
+            try {
+              never.await();
+            } catch (InterruptedException e) {
+              throw new java.io.InterruptedIOException();
+            }
+          }
+        };
+    Yamux y = new Yamux(in, stuck, never::countDown, true, x -> {});
+    y.writeTimeout(Duration.ofMillis(300));
+    frame(peerOut, Yamux.PING, Yamux.SYN, 0, 1);
+    frame(peerOut, Yamux.WINDOW_UPDATE, Yamux.SYN, 2, 0);
+    peerOut.flush();
+    // The reader still reads: the new stream arrives although the pong cannot be written.
+    Thread accepted = Thread.ofVirtual().start(() -> {
+      try {
+        Yamux.Stream s;
+        do {
+          s = y.accept();
+        } while (s != null && s.id() != 2);
+      } catch (IOException ignored) {
+        // ended
+      }
+    });
+    PublicClaimClientTest.eventually("the session ended on the stalled write", y::isClosed);
+    accepted.join(Duration.ofSeconds(2));
+    assertTrue(String.valueOf(y.cause()).contains("write"), String.valueOf(y.cause()));
   }
 
   @Test

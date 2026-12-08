@@ -32,11 +32,9 @@ import java.util.Locale;
  */
 final class PublicExchange {
 
-  /** Tells the service's own route which local sockets carry public requests. */
+  /** Binds the local socket to the address that marks a public request inside the service. */
   interface Sockets {
-    void opened(Socket local);
-
-    void closed(Socket local);
+    void bind(Socket local) throws IOException;
   }
 
   private final Yamux.Stream stream;
@@ -105,7 +103,6 @@ final class PublicExchange {
       watchdog.interrupt();
       Socket l = local;
       if (l != null) {
-        sockets.closed(l);
         closeQuietly(l);
       }
       stream.finish();
@@ -167,11 +164,11 @@ final class PublicExchange {
     Socket l = new Socket();
     local = l;
     try {
+      sockets.bind(l);
       l.connect(new InetSocketAddress(targetHost, targetPort), 5_000);
     } catch (IOException e) {
       throw new Refused(502, "502 the service cannot be reached");
     }
-    sockets.opened(l);
     OutputStream toService = l.getOutputStream();
     // No half-close after the request: Vert.x drops a connection whose input ends before it
     // answers. Connection: close ends it after the answer.

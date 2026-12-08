@@ -172,7 +172,22 @@ public record Guard(
         out[n++] = (byte) c;
       }
     }
-    String decoded = new String(out, 0, n, java.nio.charset.StandardCharsets.UTF_8);
+    String decoded;
+    try {
+      // Strict: bytes that are not valid UTF-8, overlong forms such as %c0%ae among them, refuse.
+      decoded =
+          java.nio.charset.StandardCharsets.UTF_8
+              .newDecoder()
+              .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+              .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+              .decode(java.nio.ByteBuffer.wrap(out, 0, n))
+              .toString();
+    } catch (java.nio.charset.CharacterCodingException e) {
+      return null;
+    }
+    if (decoded.indexOf('%') >= 0) {
+      return null; // a double encoding such as %252e or %252f
+    }
     String trimmed = decoded.endsWith("/") ? decoded.substring(0, decoded.length() - 1) : decoded;
     if (trimmed.isEmpty()) {
       return decoded;

@@ -8,7 +8,6 @@ import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
-import java.util.ArrayDeque;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -55,6 +54,21 @@ public final class Yamux implements Closeable {
   static final int WINDOW = 256 * 1024;
   static final int ACCEPT_BACKLOG = 256;
 
+  /** Ping requests the peer may send per second, and the burst; above them the session ends. */
+  static final int PINGS_PER_SECOND = 5;
+  static final int PING_BURST = 20;
+
+  /**
+   * A stream whose data frames are more than this many and carry fewer than {@link
+   * #MIN_BYTES_PER_FRAME} bytes on average ends the session: a peer slicing its data into tiny
+   * frames only to cost work here.
+   */
+  static final int SMALL_FRAME_GRACE = 1024;
+  static final int MIN_BYTES_PER_FRAME = 32;
+
+  /** A write to the peer that takes longer than this ends the session. */
+  static final long DEFAULT_WRITE_TIMEOUT_MILLIS = 10_000;
+
   private final DataInputStream in;
   private final OutputStream out;
   private final Closeable transport;
@@ -70,6 +84,16 @@ public final class Yamux implements Closeable {
   private final AtomicInteger nextPing = new AtomicInteger();
   private final Thread reader;
   private final Consumer<Yamux> onEnd;
+  /** The frame body buffer of the reader thread: one per session, not one per frame. */
+  private final byte[] frameBody = new byte[WINDOW];
+  /** Ping ids to answer; the reader never writes a pong itself. */
+  private final java.util.concurrent.ArrayBlockingQueue<Integer> pongs =
+      new java.util.concurrent.ArrayBlockingQueue<>(PING_BURST);
+  private double pingTokens = PING_BURST;
+  private long pingLast = System.nanoTime();
+  /** When the write in progress started, or 0. */
+  private volatile long writingSince;
+  private volatile long writeTimeoutNanos = DEFAULT_WRITE_TIMEOUT_MILLIS * 1_000_000;
 
   private static final Stream END = new Stream(null, 0);
 
@@ -87,6 +111,47 @@ public final class Yamux implements Closeable {
     this.nextId = client ? 1 : 2;
     this.onEnd = onEnd == null ? s -> {} : onEnd;
     this.reader = Thread.ofVirtual().name("qits-public-yamux").start(this::readLoop);
+    Thread.ofVirtual().name("qits-public-yamux-pong").start(this::pongLoop);
+    Thread.ofVirtual().name("qits-public-yamux-writes").start(this::writeWatch);
+  }
+
+  /** For tests: how long a write may take before the session ends. */
+  void writeTimeout(java.time.Duration d) {
+    writeTimeoutNanos = d.toNanos();
+  }
+
+  /** Answers pings off the reader thread, so a peer that stops reading cannot stall reading. */
+  private void pongLoop() {
+    while (!closed) {
+      Integer id;
+      try {
+        id = pongs.poll(1, TimeUnit.SECONDS);
+      } catch (InterruptedException e) {
+        return;
+      }
+      if (id != null) {
+        try {
+          frame(PING, ACK, 0, id, null, 0);
+        } catch (IOException e) {
+          return;
+        }
+      }
+    }
+  }
+
+  /** Ends the session when one write has blocked longer than the write timeout. */
+  private void writeWatch() {
+    while (!closed) {
+      try {
+        Thread.sleep(Math.max(10, Math.min(500, writeTimeoutNanos / 4_000_000)));
+      } catch (InterruptedException e) {
+        return;
+      }
+      long since = writingSince;
+      if (since != 0 && System.nanoTime() - since > writeTimeoutNanos) {
+        end(new IOException("a write to the peer took longer than the write timeout"));
+      }
+    }
   }
 
   /** Opens a stream: a window update with SYN. */
@@ -191,6 +256,10 @@ public final class Yamux implements Closeable {
     ByteBuffer header = ByteBuffer.allocate(HEADER);
     header.put((byte) 0).put(type).putShort((short) flags).putInt(id).putInt(length);
     synchronized (writeLock) {
+      if (closed) {
+        throw new IOException("the session is closed", cause);
+      }
+      writingSince = System.nanoTime();
       try {
         out.write(header.array());
         if (type == DATA && length > 0) {
@@ -200,6 +269,8 @@ public final class Yamux implements Closeable {
       } catch (IOException e) {
         end(e);
         throw e;
+      } finally {
+        writingSince = 0;
       }
     }
   }
@@ -222,7 +293,13 @@ public final class Yamux implements Closeable {
           case DATA, WINDOW_UPDATE -> stream(type, flags, id, length);
           case PING -> {
             if ((flags & SYN) != 0) {
-              frame(PING, ACK, 0, length, null, 0);
+              long now = System.nanoTime();
+              pingTokens = Math.min(PING_BURST, pingTokens + (now - pingLast) / 1e9 * PINGS_PER_SECOND);
+              pingLast = now;
+              if (pingTokens < 1 || !pongs.offer(length)) {
+                throw new IOException("the peer sent pings faster than allowed");
+              }
+              pingTokens--;
             } else if ((flags & ACK) != 0) {
               CountDownLatch answered = pings.get(length);
               if (answered != null) {
@@ -264,10 +341,9 @@ public final class Yamux implements Closeable {
         accepts.offer(s);
       }
     }
-    byte[] body = null;
-    if (type == DATA && length > 0) {
-      body = new byte[length];
-      in.readFully(body);
+    boolean body = type == DATA && length > 0;
+    if (body) {
+      in.readFully(frameBody, 0, length);
     }
     if (refused) {
       frame(WINDOW_UPDATE, RST, id, 0, null, 0);
@@ -278,8 +354,8 @@ public final class Yamux implements Closeable {
     }
     if (type == WINDOW_UPDATE) {
       s.grow(length);
-    } else if (body != null) {
-      s.receive(body);
+    } else if (type == DATA) {
+      s.receive(frameBody, length);
     }
     s.flags(flags);
   }
@@ -304,9 +380,15 @@ public final class Yamux implements Closeable {
     final Yamux session;
     final int id;
     State state = State.INIT;
-    private final ArrayDeque<byte[]> buffered = new ArrayDeque<>();
+    /**
+     * What arrived and was not read yet: one ring buffer, grown as needed up to the window, so the
+     * memory of a stream is its bytes, never its frame count.
+     */
+    private byte[] ring = new byte[0];
     private int bufferedBytes;
     private int head;
+    private long dataFrames;
+    private long dataBytes;
     private int recvWindow = WINDOW;
     private int sendWindow = WINDOW;
     private boolean discard;
@@ -324,7 +406,7 @@ public final class Yamux implements Closeable {
     public int read(byte[] b, int off, int len) throws IOException {
       int n;
       synchronized (this) {
-        while (buffered.isEmpty()) {
+        while (bufferedBytes == 0) {
           if (state == State.RESET) {
             throw new IOException("stream " + id + " was reset");
           }
@@ -336,13 +418,11 @@ public final class Yamux implements Closeable {
           }
           waitHere();
         }
-        byte[] first = buffered.peekFirst();
-        n = Math.min(len, first.length - head);
-        System.arraycopy(first, head, b, off, n);
-        head += n;
+        n = Math.min(len, Math.min(bufferedBytes, ring.length - head));
+        System.arraycopy(ring, head, b, off, n);
+        head = (head + n) % ring.length;
         bufferedBytes -= n;
-        if (head == first.length) {
-          buffered.pollFirst();
+        if (bufferedBytes == 0) {
           head = 0;
         }
       }
@@ -403,7 +483,7 @@ public final class Yamux implements Closeable {
     public void finish() {
       synchronized (this) {
         discard = true;
-        buffered.clear();
+        ring = new byte[0];
         bufferedBytes = 0;
         head = 0;
       }
@@ -456,17 +536,48 @@ public final class Yamux implements Closeable {
       session.frame(WINDOW_UPDATE, flags, id, delta, null, 0);
     }
 
-    synchronized void receive(byte[] body) throws IOException {
-      if (discard) {
+    synchronized void receive(byte[] body, int length) throws IOException {
+      dataFrames++;
+      dataBytes += length;
+      if (dataFrames > SMALL_FRAME_GRACE && dataBytes < dataFrames * MIN_BYTES_PER_FRAME) {
+        throw new IOException(
+            "stream " + id + " got " + dataFrames + " data frames for " + dataBytes + " bytes");
+      }
+      if (discard || length == 0) {
         return;
       }
-      if (body.length > recvWindow) {
+      if (length > recvWindow) {
         throw new IOException("stream " + id + " overran its window");
       }
-      recvWindow -= body.length;
-      buffered.addLast(body);
-      bufferedBytes += body.length;
+      recvWindow -= length;
+      int need = bufferedBytes + length;
+      if (need > ring.length) {
+        int size = Math.max(4096, ring.length);
+        while (size < need) {
+          size *= 2;
+        }
+        byte[] grown = new byte[Math.min(size, WINDOW)];
+        copyOut(grown);
+        ring = grown;
+        head = 0;
+      }
+      int tail = (head + bufferedBytes) % ring.length;
+      int first = Math.min(length, ring.length - tail);
+      System.arraycopy(body, 0, ring, tail, first);
+      System.arraycopy(body, first, ring, 0, length - first);
+      bufferedBytes += length;
       notifyAll();
+    }
+
+    /** Copies the buffered bytes, in order, to the start of to. */
+    private void copyOut(byte[] to) {
+      int first = Math.min(bufferedBytes, ring.length - head);
+      if (first > 0) {
+        System.arraycopy(ring, head, to, 0, first);
+      }
+      if (bufferedBytes > first) {
+        System.arraycopy(ring, 0, to, first, bufferedBytes - first);
+      }
     }
 
     synchronized void grow(int delta) throws IOException {

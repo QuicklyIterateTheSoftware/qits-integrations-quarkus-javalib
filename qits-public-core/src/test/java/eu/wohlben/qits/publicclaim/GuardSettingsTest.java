@@ -67,7 +67,9 @@ class GuardSettingsTest {
             Map.of("qits.public.max-header-bytes", "lots"),
             Map.of("qits.public.idle-timeout", "0s"),
             Map.of("qits.public.extra-headers", "X-Qits-User"),
-            Map.of("qits.public.extra-headers", "*"))) {
+            Map.of("qits.public.extra-headers", "*"),
+            Map.of("qits.public.target-host", "10.0.0.5"),
+            Map.of("qits.public.target-host", "localhost"))) {
       PublicClaimSettings s = settings(bad);
       assertNotNull(s.refusal(), bad.toString());
     }

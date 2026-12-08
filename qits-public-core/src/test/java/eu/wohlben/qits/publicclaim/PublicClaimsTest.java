@@ -28,7 +28,7 @@ class PublicClaimsTest {
   }
 
   /**
-   * qits-3523: the application tells a public request by the socket it came on: it carries the
+   * qits-3523: the application tells a public request by its source address, 127.0.0.2: it carries the
    * claimed prefix. A request that did not come from qits-public loses a prefix header it forged.
    */
   @Test

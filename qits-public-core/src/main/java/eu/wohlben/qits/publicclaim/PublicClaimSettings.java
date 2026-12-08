@@ -74,6 +74,9 @@ public record PublicClaimSettings(
       return refuse(e.getMessage(), file);
     }
     String serverName = get(config, SERVER_NAME).orElse(null);
+    if (!PublicSockets.reachable(targetHost)) {
+      return refuse(TARGET_HOST + " '" + targetHost + "' is not an IPv4 loopback address", file);
+    }
 
     if (!config.getOptionalValue(ENABLED, Boolean.class).orElse(true)) {
       return off(ENABLED + " is false", file, service, version, targetHost, targetPort, grace, drain);

@@ -11,8 +11,9 @@ import java.util.List;
  * Marks a public request inside the service (qits-3523), so the application never takes one for a
  * loopback or internal call.
  *
- * <p>A request is public when it arrived on a socket the claim client opened for it ({@link
- * PublicSockets}); its remote address is loopback, so that address must never be trusted for it.
+ * <p>A request is public when it comes from {@value PublicSockets#SOURCE}, the loopback address
+ * the claim client sends every public request from ({@link PublicSockets}). That holds for the
+ * whole connection, so the mark cannot be lost; it fails closed.
  * Such a request gets {@value Guard#PREFIX_HEADER} set to its claimed prefix, and the routing
  * context key {@value #PREFIX_KEY}; a path outside every claimed prefix answers 404 here too. Any
  * other request loses a {@value Guard#PREFIX_HEADER} it brought, so the header is true whenever it
@@ -45,7 +46,7 @@ public class PublicRequestRoute {
     var request = rc.request();
     SocketAddress remote = request.remoteAddress();
     boolean isPublic =
-        remote != null && PublicSockets.INSTANCE.isPublic(remote.hostAddress(), remote.port());
+        remote != null && PublicSockets.isPublic(remote.hostAddress());
     if (!isPublic) {
       request.headers().remove(Guard.PREFIX_HEADER);
       rc.next();

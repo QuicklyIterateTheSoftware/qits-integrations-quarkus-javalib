@@ -2268,7 +2268,8 @@ qits-public may open any number of streams and send any bytes on them. Per strea
   else answers 404 in the client and never reaches the service.
 - **answers 400 before matching** for: `.` or `..` segments (also `%2e`), empty segments, `;`
   (also `%3b`), an encoded `/` or `\` (`%2f`, `%5c`), a raw `\`, control bytes, a malformed
-  escape, a target that is not a path (absolute URL, `*`, authority), `CONNECT`, an `Upgrade`
+  escape, a `%` left after decoding (double encoding such as `%252e`), bytes that are not valid
+  UTF-8 (overlong forms such as `%c0%ae`), a target that is not a path (absolute URL, `*`, authority), `CONNECT`, an `Upgrade`
   header or `Connection: upgrade` (no WebSocket, no h2c), HTTP/2 prior knowledge or any version
   but HTTP/1.0 and 1.1, obs-fold, a bare CR or LF, a space before a colon, Content-Length with
   Transfer-Encoding, two Content-Lengths, any Transfer-Encoding but `chunked`, and a `Trailer`
@@ -2296,13 +2297,19 @@ qits-public may open any number of streams and send any bytes on them. Per strea
 
 The yamux layer holds too: a data frame longer than the 256 KiB window, or a window update that
 would overflow, ends the session before anything is allocated; at most 256 opened streams wait to
-be accepted, one more is reset; a control line is at most 64 KiB.
+be accepted, one more is reset; a control line is at most 64 KiB. A stream buffers in one array
+that grows with its bytes up to the window, never one per frame; a stream with more than 1024 data
+frames averaging under 32 bytes ends the session. More than 5 ping requests a second (burst 20) end
+the session. Pings are answered off the reader thread, and a write to qits-public that blocks for
+10 s ends the session, so a qits-public that stops reading cannot hold it or the shared stream cap.
 
 ### A public request inside the service
 
-The request arrives from loopback, so its address says nothing. `PublicRequestRoute` (route order
--1400) tells a public request by the socket it came on, which only the client holds, never by a
-header:
+The client sends every public request from the loopback address `127.0.0.2`, a source of its own.
+`PublicRequestRoute` (route order -1400) marks every request from that address as public, for the
+whole connection, never by a header. It fails closed: anything else on the host that connects from
+`127.0.0.2` is treated as public too. `qits.public.target-host` must therefore be an IPv4 loopback
+address; anything else refuses the start.
 
 - a public request carries `X-Qits-Public-Prefix` with its claimed prefix, and the routing context
   key `qits.public.prefix`; a path outside every claimed prefix answers 404 here too;
@@ -2342,7 +2349,7 @@ Without a claim file, with `claims: []`, or with `qits.public.enabled=false`, it
 | `qits.public.address` | `public.qits.${QITS_DOMAIN}:443` | qits-public's public name. |
 | `qits.public.server-name` | the address's host | The name qits-public's certificate must carry. |
 | `qits.public.variant` | `${QITS_VARIANT}` | Which claim file is read. |
-| `qits.public.target-host` | `127.0.0.1` | Where the service's HTTP server listens. |
+| `qits.public.target-host` | `127.0.0.1` | Where the service's HTTP server listens; an IPv4 loopback address. |
 | `qits.public.target-port` | `quarkus.http.port` (`quarkus.http.test-port` in tests) | Read when the first request comes. |
 | `qits.public.release-grace` | `1s` | Requests still taken after `release`. |
 | `qits.public.drain-timeout` | `20s` | The longest wait for in-flight requests at shutdown. |

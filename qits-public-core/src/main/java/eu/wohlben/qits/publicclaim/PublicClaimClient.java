@@ -106,6 +106,11 @@ public final class PublicClaimClient {
       Objects.requireNonNull(targetPort, "targetPort");
       serverName = serverName == null || serverName.isBlank() ? host : serverName;
       targetHost = targetHost == null || targetHost.isBlank() ? "127.0.0.1" : targetHost;
+      if (!PublicSockets.reachable(targetHost)) {
+        throw new IllegalArgumentException(
+            "target host '" + targetHost + "' is not an IPv4 loopback address: public requests are"
+                + " sent from " + PublicSockets.SOURCE + " so the service can mark them");
+      }
       releaseGrace = or(releaseGrace, Duration.ofSeconds(1));
       drainTimeout = or(drainTimeout, Duration.ofSeconds(20));
       claimTimeout = or(claimTimeout, Duration.ofSeconds(15));
