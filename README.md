@@ -1806,6 +1806,15 @@ workload.current()     // Optional<Current>: certificate, chain, serial, princip
 | `qits.workload-certificate.retry` | `30S` | The first pause after a failure; it doubles per failure in a row. |
 | `qits.workload-certificate.retry-max` | `10M` | The longest pause after a failure. |
 
+The defaults come from the config source `TrustDefaults` (registered in
+`META-INF/services/io.smallrye.config.ConfigSourceFactory`), at ordinal `Integer.MIN_VALUE + 1000`,
+the same place as qits-ingress-core's `DirectIngress`: above Quarkus' and the config mappings'
+defaults, below every other source. **Any key the service sets wins, in either build**: a line in
+`application.properties` (250 on the JVM; in a native image Quarkus records the file into "Runtime
+Values" at ordinal 0), an environment variable, a system property or a source of its own. Up to
+2026.1208.172458 the defaults shipped in `META-INF/microprofile-config.properties` at ordinal 100, so
+in a native image they beat the service's own `application.properties` (qits-3457).
+
 ## Native
 
 - **Everything is created at runtime.** The HttpClient, the executor and its thread are created in
