@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <!-- Claims public paths on qits-public (qits-3292, qits-3523): the service dials
+         public.qits.<domain>:443 through the internet with its workload certificate, claims the
+         prefixes of its .config/qits/public.yml, and serves each request qits-public sends back
+         over that session by splicing it to its own HTTP port. The Java twin of the Go package
+         qits-integrations-golib/publicclaim; the wire is pinned by the Go golden files copied
+         into src/test/resources/wire.
+
+         OFF unless the service ships a claim file (qits/public.yml on the classpath). -->
+    <parent>
+        <groupId>eu.wohlben.qits</groupId>
+        <artifactId>qits-integrations-quarkus</artifactId>
+        <version>2026.1207.153532</version>
+    </parent>
+
+    <artifactId>qits-public-core</artifactId>
+    <packaging>jar</packaging>
+    <name>qits-public-core</name>
+
+    <dependencies>
+        <dependency>
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-arc</artifactId>
+        </dependency>
+        <dependency>
+            <!-- WorkloadCertificate: the client certificate the claim is made with. -->
+            <groupId>eu.wohlben.qits</groupId>
+            <artifactId>qits-trust-core</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-junit5</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <!-- The sample service the QuarkusTest claims for. -->
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-rest</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <!-- Tests only: the CAs, the public certificate and the workload certificates. -->
+            <groupId>org.bouncycastle</groupId>
+            <artifactId>bcpkix-jdk18on</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <artifactId>maven-compiler-plugin</artifactId>
+            </plugin>
+            <plugin>
+                <artifactId>maven-surefire-plugin</artifactId>
+            </plugin>
+            <plugin>
+                <!-- A consuming app needs an index of this jar's beans, or the jar is inert. -->
+                <groupId>io.smallrye</groupId>
+                <artifactId>jandex-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>
