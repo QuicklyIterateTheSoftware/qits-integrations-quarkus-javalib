@@ -585,6 +585,35 @@ class HostileHostTest {
     out.write(f.array());
   }
 
+  /**
+   * Third review: data for streams nobody accepted is bounded per session. A host that opens many
+   * streams with full windows and stops reading ends the session long before the windows add up.
+   */
+  @Test
+  void bufferedDataIsBoundedPerSession() throws Exception {
+    PipedSession p = new PipedSession();
+    byte[] data = new byte[Yamux.WINDOW];
+    int sent = 0;
+    try {
+      for (int i = 0; i < 200 && !p.yamux.isClosed(); i++) {
+        frame(p.peerOut, Yamux.DATA, Yamux.SYN, 2 + 2 * i, data.length);
+        p.peerOut.write(data);
+        p.peerOut.flush();
+        sent++;
+      }
+    } catch (IOException ended) {
+      // the session closed its end
+    }
+    PublicClaimClientTest.eventually("the session ended", p.yamux::isClosed);
+    assertTrue(String.valueOf(p.yamux.cause()).contains("buffers"), String.valueOf(p.yamux.cause()));
+    assertTrue((long) sent * Yamux.WINDOW <= Yamux.MAX_SESSION_BUFFER + 8L * Yamux.WINDOW, "sent " + sent);
+  }
+
+  @Test
+  void theAcceptBacklogIsSmall() {
+    assertTrue(Yamux.ACCEPT_BACKLOG <= 64, "backlog " + Yamux.ACCEPT_BACKLOG);
+  }
+
   /** Second review: one-byte data frames cost their bytes, and a flood of them ends the session. */
   @Test
   void tinyDataFramesEndTheSession() throws Exception {

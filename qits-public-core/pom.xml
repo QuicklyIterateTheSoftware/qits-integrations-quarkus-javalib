@@ -46,6 +46,13 @@
             <scope>test</scope>
         </dependency>
         <dependency>
+            <!-- Tests only: the public mark on Netty's native epoll transport (qits-3523). -->
+            <groupId>io.netty</groupId>
+            <artifactId>netty-transport-native-epoll</artifactId>
+            <classifier>linux-x86_64</classifier>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <!-- The sample service the QuarkusTest claims for. -->
             <groupId>io.quarkus</groupId>
             <artifactId>quarkus-rest</artifactId>

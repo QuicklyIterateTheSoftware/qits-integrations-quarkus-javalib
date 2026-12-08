@@ -36,7 +36,8 @@ import java.util.function.Consumer;
  * <p>The peer is not trusted (qits-3523): a data frame longer than the window ends the session
  * before anything is allocated, a window update that would overflow ends it, and at most {@value
  * #ACCEPT_BACKLOG} opened streams wait to be accepted; one more is reset at once, as Go's
- * AcceptBacklog does.
+ * AcceptBacklog does. All streams together buffer at most {@value #MAX_SESSION_BUFFER} bytes; one
+ * more ends the session.
  *
  * Blocking I/O on virtual threads: one reader thread per session; writers write under a lock.
  */
@@ -52,7 +53,10 @@ public final class Yamux implements Closeable {
   static final int FIN = 4;
   static final int RST = 8;
   static final int WINDOW = 256 * 1024;
-  static final int ACCEPT_BACKLOG = 256;
+  static final int ACCEPT_BACKLOG = 64;
+
+  /** All streams of a session together buffer at most this many bytes; past it the session ends. */
+  static final long MAX_SESSION_BUFFER = 8L * 1024 * 1024;
 
   /** Ping requests the peer may send per second, and the burst; above them the session ends. */
   static final int PINGS_PER_SECOND = 5;
@@ -74,6 +78,9 @@ public final class Yamux implements Closeable {
   private final Closeable transport;
   private final Map<Integer, Stream> streams = new ConcurrentHashMap<>();
   private final LinkedBlockingQueue<Stream> accepts = new LinkedBlockingQueue<>();
+  /** Bytes buffered by all streams together, unread. */
+  private final java.util.concurrent.atomic.AtomicLong buffered =
+      new java.util.concurrent.atomic.AtomicLong();
   private final Object writeLock = new Object();
   private final Object idLock = new Object();
   private int nextId;
@@ -422,6 +429,7 @@ public final class Yamux implements Closeable {
         System.arraycopy(ring, head, b, off, n);
         head = (head + n) % ring.length;
         bufferedBytes -= n;
+        session.buffered.addAndGet(-n);
         if (bufferedBytes == 0) {
           head = 0;
         }
@@ -482,10 +490,7 @@ public final class Yamux implements Closeable {
      */
     public void finish() {
       synchronized (this) {
-        discard = true;
-        ring = new byte[0];
-        bufferedBytes = 0;
-        head = 0;
+        drop();
       }
       try {
         close();
@@ -502,6 +507,7 @@ public final class Yamux implements Closeable {
           return;
         }
         state = State.RESET;
+        drop();
         session.forget(this);
         notifyAll();
       }
@@ -550,6 +556,10 @@ public final class Yamux implements Closeable {
         throw new IOException("stream " + id + " overran its window");
       }
       recvWindow -= length;
+      long total = session.buffered.addAndGet(length);
+      if (total > MAX_SESSION_BUFFER) {
+        throw new IOException("the session buffers " + total + " bytes, more than " + MAX_SESSION_BUFFER);
+      }
       int need = bufferedBytes + length;
       if (need > ring.length) {
         int size = Math.max(4096, ring.length);
@@ -607,6 +617,15 @@ public final class Yamux implements Closeable {
         session.forget(this);
       }
       notifyAll();
+    }
+
+    /** Drops what the stream buffered and any data that still arrives for it. */
+    private synchronized void drop() {
+      discard = true;
+      ring = new byte[0];
+      session.buffered.addAndGet(-bufferedBytes);
+      bufferedBytes = 0;
+      head = 0;
     }
 
     synchronized void abort() {

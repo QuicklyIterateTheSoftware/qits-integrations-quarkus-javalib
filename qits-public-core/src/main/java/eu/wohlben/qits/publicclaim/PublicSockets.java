@@ -39,7 +39,19 @@ final class PublicSockets implements PublicExchange.Sockets {
 
   /** Whether a request from this remote host came from the claim client. */
   static boolean isPublic(String host) {
-    return SOURCE.equals(host);
+    if (SOURCE.equals(host)) {
+      return true;
+    }
+    // A dual-stack listener (Netty's epoll transport among them) may report the source as an
+    // IPv4-mapped IPv6 address, ::ffff:127.0.0.2. Only a literal is parsed: no name is resolved.
+    if (host == null || host.indexOf(':') < 0 || !host.matches("[0-9A-Fa-f:.]+")) {
+      return false;
+    }
+    try {
+      return SOURCE_ADDRESS.equals(InetAddress.getByName(host));
+    } catch (UnknownHostException e) {
+      return false;
+    }
   }
 
   /** Whether the client can reach a target from {@value #SOURCE}: an IPv4 loopback literal. */

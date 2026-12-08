@@ -2296,8 +2296,9 @@ qits-public may open any number of streams and send any bytes on them. Per strea
   `rate`), `refused`, `active` and the caps.
 
 The yamux layer holds too: a data frame longer than the 256 KiB window, or a window update that
-would overflow, ends the session before anything is allocated; at most 256 opened streams wait to
-be accepted, one more is reset; a control line is at most 64 KiB. A stream buffers in one array
+would overflow, ends the session before anything is allocated; at most 64 opened streams wait to
+be accepted, one more is reset; all streams of a session together buffer at most 8 MiB not yet
+read, one more byte ends the session; a control line is at most 64 KiB. A stream buffers in one array
 that grows with its bytes up to the window, never one per frame; a stream with more than 1024 data
 frames averaging under 32 bytes ends the session. More than 5 ping requests a second (burst 20) end
 the session. Pings are answered off the reader thread, and a write to qits-public that blocks for
@@ -2308,7 +2309,8 @@ the session. Pings are answered off the reader thread, and a write to qits-publi
 The client sends every public request from the loopback address `127.0.0.2`, a source of its own.
 `PublicRequestRoute` (route order -1400) marks every request from that address as public, for the
 whole connection, never by a header. It fails closed: anything else on the host that connects from
-`127.0.0.2` is treated as public too. `qits.public.target-host` must therefore be an IPv4 loopback
+`127.0.0.2` is treated as public too. An IPv4-mapped form of the address (`::ffff:127.0.0.2`, as a
+dual-stack listener may report it) counts as the same source. `qits.public.target-host` must therefore be an IPv4 loopback
 address; anything else refuses the start.
 
 - a public request carries `X-Qits-Public-Prefix` with its claimed prefix, and the routing context
