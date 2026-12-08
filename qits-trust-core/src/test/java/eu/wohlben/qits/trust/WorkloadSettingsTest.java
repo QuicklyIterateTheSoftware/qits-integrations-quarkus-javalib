@@ -17,17 +17,12 @@ import org.junit.jupiter.api.Test;
 /** The shipped {@code qits.workload-certificate.*} defaults, under a real SmallRye config. */
 class WorkloadSettingsTest {
 
-  private static WorkloadSettings with(Map<String, String> values) throws Exception {
+  private static WorkloadSettings with(Map<String, String> values) {
     SmallRyeConfig config =
         new SmallRyeConfigBuilder()
             .addDefaultInterceptors()
             .addDiscoveredConverters()
-            .withSources(
-                new PropertiesConfigSource(
-                    WorkloadSettingsTest.class
-                        .getClassLoader()
-                        .getResource("META-INF/microprofile-config.properties"),
-                    100))
+            .withSources(new TrustDefaults())
             .withSources(new PropertiesConfigSource(new HashMap<>(values), "test", 300))
             .build();
     return WorkloadSettings.from(config);

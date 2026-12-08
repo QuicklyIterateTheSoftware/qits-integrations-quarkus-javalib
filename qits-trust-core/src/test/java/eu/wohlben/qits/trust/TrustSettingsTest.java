@@ -7,8 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import io.smallrye.config.PropertiesConfigSource;
 import io.smallrye.config.SmallRyeConfig;
 import io.smallrye.config.SmallRyeConfigBuilder;
-import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.net.URI;
 import java.time.Duration;
 import java.util.HashMap;
@@ -75,22 +73,13 @@ class TrustSettingsTest {
     assertEquals(Duration.ofSeconds(2), settings.initialRetry());
   }
 
-  private static PropertiesConfigSource defaults() {
-    try {
-      return new PropertiesConfigSource(
-          TrustSettingsTest.class.getResource("/META-INF/microprofile-config.properties"), 100);
-    } catch (IOException e) {
-      throw new UncheckedIOException(e);
-    }
-  }
-
-  /** The application's values (ordinal 250) over the module's shipped defaults (100). */
+  /** The application's values (250) over the module's shipped defaults ({@link TrustDefaults}). */
   private static SmallRyeConfig config(Map<String, String> application) {
     Map<String, String> values = new HashMap<>(application);
     return new SmallRyeConfigBuilder()
         .addDefaultInterceptors()
         .addDiscoveredConverters()
-        .withSources(defaults())
+        .withSources(new TrustDefaults())
         .withSources(new PropertiesConfigSource(values, "test", 250))
         .build();
   }
