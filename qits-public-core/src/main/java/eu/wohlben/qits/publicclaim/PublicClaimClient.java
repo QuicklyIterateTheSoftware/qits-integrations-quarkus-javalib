@@ -1,10 +1,8 @@
 package eu.wohlben.qits.publicclaim;
 
-import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -38,8 +36,10 @@ import org.jboss.logging.Logger;
  *       1.3, the server checked against the system's public CAs, ALPN {@code qits-public/1}, the
  *       workload certificate as the client certificate. No internal address.
  *   <li>One yamux session at a time. The first stream it opens is the control stream (JSON lines):
- *       {@code claim}, then {@code claimed} or {@code refused}. Every stream qits-public opens is one
- *       HTTP/1.1 request, spliced byte for byte to the service's own HTTP port on loopback.
+ *       {@code claim}, then {@code claimed} or {@code refused}; a line is at most 64 KiB. Every
+ *       stream qits-public opens is one HTTP/1.1 request. qits-public is treated as hostile: {@link
+ *       PublicExchange} parses and checks the request and sends one clean request to the service's
+ *       own HTTP port; {@link StreamGate} caps the streams.
  *   <li>{@code goaway} (the qits-public task is stopping): a new session is dialled at once; the
  *       old one serves on until qits-public ends it, so no request fails.
  *   <li>A lost or refused session is dialled again after 0.5 s, doubling to 30 s.
@@ -53,9 +53,9 @@ public final class PublicClaimClient {
   public static final String ALPN = "qits-public/1";
 
   private static final Logger LOG = Logger.getLogger(PublicClaimClient.class);
-  private static final byte[] BAD_GATEWAY =
-      "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-          .getBytes(StandardCharsets.US_ASCII);
+
+  /** The longest control line qits-public may send, as Go's scanner allows. */
+  static final int MAX_CONTROL_LINE = 64 * 1024;
 
   /**
    * What the client needs.
@@ -68,6 +68,8 @@ public final class PublicClaimClient {
    * @param trustManager null for the system's public CAs (the platform); tests pass their own
    * @param service, version, instance named in the claim, for qits-public's log
    * @param targetHost, targetPort where the service's own HTTP server listens
+   * @param guard what is let through from qits-public; null means every default, with the server
+   *     name as the public host
    */
   public record Options(
       List<String> prefixes,
@@ -86,7 +88,8 @@ public final class PublicClaimClient {
       Duration claimTimeout,
       Duration firstBackoff,
       Duration maxBackoff,
-      Duration keepAlive) {
+      Duration keepAlive,
+      Guard guard) {
 
     public Options {
       if (prefixes == null || prefixes.isEmpty()) {
@@ -109,6 +112,19 @@ public final class PublicClaimClient {
       firstBackoff = or(firstBackoff, Duration.ofMillis(500));
       maxBackoff = or(maxBackoff, Duration.ofSeconds(30));
       keepAlive = or(keepAlive, Duration.ofSeconds(30));
+      for (String p : prefixes) {
+        if (p == null || !Guard.PREFIX.matcher(p).matches()) {
+          throw new IllegalArgumentException("'" + p + "' is not a prefix: /seg(/seg)*");
+        }
+      }
+      if (guard == null) {
+        guard = Guard.defaults(serverName);
+      } else if (guard.publicHost() == null || guard.publicHost().isBlank()) {
+        guard =
+            new Guard(serverName, guard.extraHeaders(), guard.maxHeaderBytes(), guard.maxBodyBytes(),
+                guard.headerTimeout(), guard.bodyTimeout(), guard.idleTimeout(), guard.maxStreams(),
+                guard.streamsPerSecond());
+      }
     }
 
     private static Duration or(Duration d, Duration def) {
@@ -265,8 +281,7 @@ public final class PublicClaimClient {
                     // answered
                   }
                 });
-    BufferedReader lines =
-        new BufferedReader(new InputStreamReader(live.control.input(), StandardCharsets.UTF_8));
+    Lines lines = new Lines(live.control.input());
     try {
       String line;
       while ((line = lines.readLine()) != null) {
@@ -333,7 +348,7 @@ public final class PublicClaimClient {
     }
   }
 
-  private void drainControl(Live live, BufferedReader lines) {
+  private void drainControl(Live live, Lines lines) {
     try {
       String line;
       while ((line = lines.readLine()) != null) {
@@ -371,67 +386,59 @@ public final class PublicClaimClient {
   }
 
   private void accept(Live live) {
+    Guard guard = options.guard();
+    StreamGate gate = new StreamGate(guard.maxStreams(), guard.streamsPerSecond());
     try {
       Yamux.Stream s;
       while ((s = live.yamux.accept()) != null) {
-        if (!live.accepting) {
+        if (!live.accepting || !gate.admit()) {
           s.reset();
           continue;
         }
         Yamux.Stream stream = s;
         live.inflight.incrementAndGet();
-        Thread.ofVirtual().name("qits-public-request").start(() -> splice(live, stream));
+        Thread.ofVirtual()
+            .name("qits-public-request")
+            .start(
+                () -> {
+                  try {
+                    new PublicExchange(
+                            stream, guard, options.prefixes(), options.targetHost(),
+                            options.targetPort().getAsInt(), PublicSockets.INSTANCE)
+                        .run();
+                  } finally {
+                    gate.done();
+                    live.done();
+                  }
+                });
       }
     } catch (IOException ignored) {
       // the session ended
     }
   }
 
-  /** One request: the stream spliced to the service's own HTTP port, both ways, byte for byte. */
-  private void splice(Live live, Yamux.Stream stream) {
-    try (Socket local = new Socket()) {
-      try {
-        local.connect(new InetSocketAddress(options.targetHost(), options.targetPort().getAsInt()), 5_000);
-      } catch (IOException e) {
-        LOG.warnf("the service's own HTTP port cannot be reached: %s", e.toString());
-        stream.write(BAD_GATEWAY, 0, BAD_GATEWAY.length);
-        stream.close();
-        return;
-      }
-      Thread up =
-          Thread.ofVirtual()
-              .start(
-                  () -> {
-                    try {
-                      copy(stream.input(), local.getOutputStream());
-                      local.shutdownOutput();
-                    } catch (IOException ignored) {
-                      // either side went away
-                    }
-                  });
-      try {
-        copy(local.getInputStream(), stream.output());
-        stream.close();
-      } catch (IOException e) {
-        stream.reset();
-      }
-      up.join(Duration.ofSeconds(30));
-    } catch (IOException e) {
-      stream.reset();
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      stream.reset();
-    } finally {
-      live.done();
-    }
-  }
+  /** The control stream's lines, each at most {@link #MAX_CONTROL_LINE} bytes. */
+  static final class Lines {
+    private final InputStream in;
 
-  private static void copy(InputStream in, OutputStream out) throws IOException {
-    byte[] buf = new byte[16 * 1024];
-    int n;
-    while ((n = in.read(buf)) >= 0) {
-      out.write(buf, 0, n);
-      out.flush();
+    Lines(InputStream in) {
+      this.in = in;
+    }
+
+    /** The next line, null at the end; a longer line ends the stream with an IOException. */
+    String readLine() throws IOException {
+      ByteArrayOutputStream line = new ByteArrayOutputStream(256);
+      int b;
+      while ((b = in.read()) >= 0) {
+        if (b == '\n') {
+          return line.toString(StandardCharsets.UTF_8);
+        }
+        if (line.size() >= MAX_CONTROL_LINE) {
+          throw new IOException("qits-public sent a control line over " + MAX_CONTROL_LINE + " bytes");
+        }
+        line.write(b);
+      }
+      return line.size() == 0 ? null : line.toString(StandardCharsets.UTF_8);
     }
   }
 

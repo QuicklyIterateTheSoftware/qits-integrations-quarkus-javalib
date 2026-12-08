@@ -42,6 +42,10 @@ public class PublicClaims {
       LOG.debugf("No public path is claimed: %s", s.off());
       return;
     }
+    String management = managementOverlap(config, s.prefixes());
+    if (management != null) {
+      throw new IllegalStateException("qits-public-core: " + management);
+    }
     Optional<String> missing = tls.missing();
     if (missing.isPresent()) {
       throw new IllegalStateException("qits-public-core: " + s.file() + " claims paths, but " + missing.get());
@@ -51,7 +55,9 @@ public class PublicClaims {
             new PublicClaimClient.Options(
                 s.prefixes(), s.host(), s.port(), s.serverName(), tls.keyManager(), tls.trustManager(),
                 s.service(), s.version(), instance(), s.targetHost(),
-                () -> port(config, s), s.releaseGrace(), s.drainTimeout(), null, null, null, null));
+                () -> port(config, s), s.releaseGrace(), s.drainTimeout(), null, null, null, null,
+                s.guard()));
+    PublicRequestRoute.claimed(s.prefixes());
     client.start();
     LOG.infof("Claiming %s on %s:%d", s.prefixes(), s.host(), s.port());
   }
@@ -71,6 +77,29 @@ public class PublicClaims {
     if (c != null) {
       c.stop();
     }
+  }
+
+  /**
+   * Why a claimed prefix would reach Quarkus' own endpoints (health, metrics, OpenAPI, the dev
+   * UI), or null. They live under the non-application root path ({@code
+   * quarkus.http.non-application-root-path}, default {@code q} under {@code quarkus.http.root-path});
+   * a claimed prefix may neither lie under it nor hold it.
+   */
+  static String managementOverlap(Config config, java.util.List<String> prefixes) {
+    String root = config.getOptionalValue("quarkus.http.root-path", String.class).orElse("/");
+    String nonApp =
+        config.getOptionalValue("quarkus.http.non-application-root-path", String.class).orElse("q");
+    String path = nonApp.startsWith("/") ? nonApp : (root.endsWith("/") ? root : root + "/") + nonApp;
+    while (path.length() > 1 && path.endsWith("/")) {
+      path = path.substring(0, path.length() - 1);
+    }
+    for (String p : prefixes) {
+      if (Guard.overlaps(p, path)) {
+        return "the claimed prefix " + p + " overlaps Quarkus' own endpoints at " + path
+            + " (quarkus.http.non-application-root-path)";
+      }
+    }
+    return null;
   }
 
   /** The service's own HTTP port, read when the first request comes, once the server listens. */

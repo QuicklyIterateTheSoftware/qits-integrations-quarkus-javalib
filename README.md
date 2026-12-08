@@ -15,7 +15,7 @@ Quarkus glue every qits service needs and no service owns. The reactor is
 | `qits-telemetry-core/` | `eu.wohlben.qits:qits-telemetry-core` | Telemetry export that carries a bearer: CDI `SpanExporter`/`LogRecordExporter`/`MetricExporter` beans on the upstream OTLP/HTTP builders, whose header supplier attaches the `qits` oidc client's current token on every export. |
 | `qits-trust-core/` | `eu.wohlben.qits:qits-trust-core` | The platform's trust anchors as a bean: `TrustAnchors` fetches qits-certificates' CA bundle in the background with the `qits` oidc client's bearer, revalidates it by ETag, accepts only CA certificates, and hands creators `QITS_TRUST_ANCHORS=<pem>`. `PlatformTrust` trusts the platform CA in the service itself, and `WorkloadCertificate` keeps the service's own client certificate (opt-in). |
 | `qits-ingress-core/` | `eu.wohlben.qits:qits-ingress-core` | What a service needs to take requests from the internet itself: TLS on 443 from the deployer's certificate files with in-place renewal, a default-deny gate that accepts every platform credential form, the docker `/token` realm, a session gate, CORS, the WebSocket bearer subprotocol, the `X-Qits-*` strip, and 421 for a foreign host. Off until the deployer hands the service the certificate (`tls: wildcard`), decided at run time. |
-| `qits-public-core/` | `eu.wohlben.qits:qits-public-core` | Claims the service's public paths on qits-public (`https://public.qits.<domain>/<prefix>`): dials the public name through the internet with the workload certificate, claims what `.config/qits/public.yml` declares, and splices each request qits-public sends back to the service's own HTTP port. Off unless the service ships its claim file. |
+| `qits-public-core/` | `eu.wohlben.qits:qits-public-core` | Claims the service's public paths on qits-public (`https://public.qits.<domain>/<prefix>`): dials the public name through the internet with the workload certificate, claims what `.config/qits/public.yml` declares, and sends each request qits-public sends back, parsed and checked, to the service's own HTTP port. Off unless the service ships its claim file. |
 | `qits-service-mock/` | `eu.wohlben.qits:qits-service-mock` | Recording mocks of platform services for cross-service integration tests: the generic `MockService` (stub JSON routes, record every request), plus `idp.MockIdp` adding the one thing canned JSON can't fake — key material and RS256 token minting. Test scope for consumers. |
 | `qits-pact-consumer/` | `eu.wohlben.qits:qits-pact-consumer` | The consumer half of the contracts: reads providers' golden masters off the test classpath and turns a (provider state, operation) into a pact row that binds only what the consumer reads. Test scope for consumers. |
 
@@ -2205,11 +2205,11 @@ declares public paths in `.config/qits/public.yml` claims them on qits-public, a
   service, version, instance), then `claimed` or `refused`. Every stream qits-public opens is one
   HTTP/1.1 request. The yamux codec is this module's own (no maintained Java yamux exists); the Go
   golden files in `src/test/resources/wire` pin its bytes on both sides.
-- **Requests go to the service's own HTTP port on loopback**, spliced byte for byte. So the
-  service's filters, its auth, WebSocket upgrades, SSE and long downloads work unchanged, and the
-  splice is plain sockets on virtual threads, which a native image runs as the JVM does. In-process
-  dispatch would need Vert.x internals to inject a request and would bypass nothing worth
-  bypassing.
+- **Requests go to the service's own HTTP port on loopback**, but nothing is spliced:
+  qits-public sees public traffic in plain text and is treated as hostile. The client parses
+  each request, checks it (see [What reaches the service](#what-reaches-the-service)) and sends
+  exactly one well-formed HTTP/1.1 request, built anew, with `Connection: close`. The service's
+  answer is copied back. So the service's own filters and auth see it like any request.
 - **`goaway`** (the qits-public task is stopping): a new session is dialled at once and the old one
   serves on until qits-public ends it, so a qits-public release fails no request.
 - **A lost or refused session** is dialled again after 0.5 s, doubling to 30 s. A ping every 30 s,
@@ -2256,13 +2256,76 @@ The module reads `qits/public.yml`, or `qits/public.<variant>.yml` when the depl
 `QITS_VARIANT`, as the deployer does. A native image includes those files through the module's
 `META-INF/native-image/.../resource-config.json`; nothing to add.
 
+## What reaches the service
+
+qits-public may open any number of streams and send any bytes on them. Per stream the client:
+
+- **serves only claimed prefixes**: a path inside one of the claimed prefixes, on a segment
+  boundary (`/a/b` covers `/a/b` and `/a/b/...`, not `/a/bc`), as qits-public matches. Everything
+  else answers 404 in the client and never reaches the service.
+- **answers 400 before matching** for: `.` or `..` segments (also `%2e`), empty segments, `;`
+  (also `%3b`), an encoded `/` or `\` (`%2f`, `%5c`), a raw `\`, control bytes, a malformed
+  escape, a target that is not a path (absolute URL, `*`, authority), `CONNECT`, an `Upgrade`
+  header or `Connection: upgrade` (no WebSocket, no h2c), HTTP/2 prior knowledge or any version
+  but HTTP/1.0 and 1.1, obs-fold, a bare CR or LF, a space before a colon, Content-Length with
+  Transfer-Encoding, two Content-Lengths, any Transfer-Encoding but `chunked`, and a `Trailer`
+  header.
+- **reads one request and nothing after it**: no pipelining, no keep-alive. A chunked body is
+  decoded and sent chunked again; trailers sent without a `Trailer` header are dropped.
+- **forwards an allowlist of headers**: `Accept`, `Accept-Charset`, `Accept-Encoding`,
+  `Accept-Language`, `Authorization`, `Cache-Control`, `Pragma`, `Content-Type`,
+  `Content-Encoding`, `Content-Language`, `Cookie`, `User-Agent`, `Origin`, `Referer`,
+  `If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`, `If-Range`, `Range`,
+  `DNT`, `Upgrade-Insecure-Requests`, `Sec-Fetch-Dest`, `-Mode`, `-Site`, `-User`, `Sec-CH-*`.
+  Every other header is dropped: `Forwarded`, `X-Forwarded-*`, every `X-Qits-*`, hop-by-hop
+  headers, `X-Real-IP`, `Via`, `X-Original-URL`, `X-HTTP-Method-Override`, `traceparent` (a
+  public caller does not join the platform's traces), and every name with `_`. One more header
+  passes only when `qits.public.extra-headers` names it exactly; a wildcard, `_`, `X-Qits-*`,
+  `X-Forwarded-*`, `Forwarded`, `Host` or a hop-by-hop name refuses the start.
+- **sets** `Host` and `X-Forwarded-Host` to the public name (`qits.public.public-host`),
+  `X-Forwarded-Proto: https`, `X-Qits-Public-Prefix` to the matched prefix, `Content-Length` or
+  `Transfer-Encoding: chunked` from the parsed body, and `Connection: close`.
+- **holds the bounds** below. Beyond a stream cap the stream is reset and a WARN `refused streams
+  from qits-public over the cap` is logged at most once a second, with `cap` (`concurrent` or
+  `rate`), `refused`, `active` and the caps.
+
+The yamux layer holds too: a data frame longer than the 256 KiB window, or a window update that
+would overflow, ends the session before anything is allocated; at most 256 opened streams wait to
+be accepted, one more is reset; a control line is at most 64 KiB.
+
+### A public request inside the service
+
+The request arrives from loopback, so its address says nothing. `PublicRequestRoute` (route order
+-1400) tells a public request by the socket it came on, which only the client holds, never by a
+header:
+
+- a public request carries `X-Qits-Public-Prefix` with its claimed prefix, and the routing context
+  key `qits.public.prefix`; a path outside every claimed prefix answers 404 here too;
+- any other request loses an `X-Qits-Public-Prefix` it brought, so the header is true whenever it
+  is present.
+
+**Credentials.** A public request meets the same checks as any other request on the HTTP port.
+With qits-ingress-core's gate on (direct ingress), the gate runs on every port, before this route,
+and has no loopback exception: a claimed path needs a credential unless the service lists it in
+`qits.ingress.anonymous-paths` (`/prefix/*` for a whole prefix). That list is the only way to
+serve a claimed path without a credential; this module adds none. With the gate off, the
+service's own Quarkus security decides, as for a request from the edge. Never trust the remote
+address of a request for anything.
+
+**Quarkus' own endpoints** (health, metrics, OpenAPI, the dev UI) live under the non-application
+root path. A claimed prefix that lies under it or holds it refuses the start, and `/q` is reserved
+for qits-public anyway. The management interface, when on, has its own port, which the client
+never dials.
+
 ## It refuses to start
 
 - on a claim file the deployer's rules refuse (`ClaimFile`, the same rules as
   `PublicDeclarationParser`);
 - on a claim file with paths and no address (`QITS_DOMAIN` blank, no `qits.public.address`);
 - on a claim file with paths and `qits.workload-certificate.enabled` not `true`;
-- on a duration it cannot read.
+- on a duration it cannot read, or a bound that is not a positive number;
+- on an extra header that is not one exact, allowed name;
+- on a claimed prefix that overlaps Quarkus' non-application root path.
 
 Without a claim file, with `claims: []`, or with `qits.public.enabled=false`, it does nothing.
 
@@ -2278,6 +2341,17 @@ Without a claim file, with `claims: []`, or with `qits.public.enabled=false`, it
 | `qits.public.target-port` | `quarkus.http.port` (`quarkus.http.test-port` in tests) | Read when the first request comes. |
 | `qits.public.release-grace` | `1s` | Requests still taken after `release`. |
 | `qits.public.drain-timeout` | `20s` | The longest wait for in-flight requests at shutdown. |
+| `qits.public.public-host` | the server name | `Host` and `X-Forwarded-Host` the service sees. |
+| `qits.public.extra-headers` | none | Comma-separated exact header names that pass on top of the allowlist. |
+| `qits.public.max-header-bytes` | `16384` | The request line and headers; over it: 431. |
+| `qits.public.max-body-bytes` | `10485760` (10 MiB) | One body; over it: 413. |
+| `qits.public.header-timeout` | `10s` | The wait for the head; then the stream is reset. |
+| `qits.public.body-timeout` | `60s` | The wait for the body, after the head; then reset. |
+| `qits.public.idle-timeout` | `60s` | No byte moving either way; then reset. |
+| `qits.public.max-streams` | `64` | Streams one session serves at a time. |
+| `qits.public.streams-per-second` | `100` | Streams one session opens per second. |
+
+No bound can be turned off: `0`, a negative number or an unreadable value refuses the start.
 
 Every default is in code; the module ships no defaults file, so in both builds the service's own
 line wins (`NativeResolutionTest`). Durations are parsed by the module (`500ms`, `5s`, `2m`,
@@ -2291,10 +2365,14 @@ line wins (`NativeResolutionTest`). Durations are parsed by the module (`500ms`,
 - `PublicClaimClientTest`: the Go client's tests against `FakePublic`, a Java test double of
   qits-public speaking the real protocol: claim and request, hand-over between two clients,
   `goaway` to the next task behind a mesh, qits-public restarting, a lost session, a silent peer, a refused claim,
-  a server outside the trusted roots, release with a request in flight, an upgraded connection, 502
+  a server outside the trusted roots, release with a request in flight, a refused upgrade, 502
   when the service does not listen, and no internal address in the sources.
+- `HostileHostTest`: a hostile qits-public against every rule of "What reaches the service": paths
+  outside the prefixes, ambiguous paths, pipelining and smuggling, upgrades and foreign targets,
+  forged headers, trailers, every bound and stream cap, and hostile yamux frames.
+- `GuardSettingsTest`: the bounds' keys and the refusal of a claim over Quarkus' own endpoints.
 - `PublicClaimsTest` (QuarkusTest): the claim file from the classpath, the claim at startup, a
-  request to the application's own REST endpoint.
+  request to the application's own REST endpoint, the public mark and a forged one dropped.
 
 ---
 

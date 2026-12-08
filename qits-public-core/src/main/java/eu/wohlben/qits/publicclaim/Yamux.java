@@ -34,6 +34,11 @@ import java.util.function.Consumer;
  *   <li>A ping is answered; a go away ends the session's new streams.
  * </ul>
  *
+ * <p>The peer is not trusted (qits-3523): a data frame longer than the window ends the session
+ * before anything is allocated, a window update that would overflow ends it, and at most {@value
+ * #ACCEPT_BACKLOG} opened streams wait to be accepted; one more is reset at once, as Go's
+ * AcceptBacklog does.
+ *
  * Blocking I/O on virtual threads: one reader thread per session; writers write under a lock.
  */
 public final class Yamux implements Closeable {
@@ -48,6 +53,7 @@ public final class Yamux implements Closeable {
   static final int FIN = 4;
   static final int RST = 8;
   static final int WINDOW = 256 * 1024;
+  static final int ACCEPT_BACKLOG = 256;
 
   private final DataInputStream in;
   private final OutputStream out;
@@ -240,19 +246,32 @@ public final class Yamux implements Closeable {
 
   private void stream(byte type, int flags, int id, int length) throws IOException {
     Stream s = streams.get(id);
+    if (type == DATA && (length < 0 || length > WINDOW)) {
+      // Checked before any allocation: the length is the peer's word.
+      throw new IOException("a data frame of " + length + " bytes is longer than any window");
+    }
+    boolean refused = false;
     if ((flags & SYN) != 0) {
       if (s != null) {
         throw new IOException("stream " + id + " opened twice");
       }
       s = new Stream(this, id);
       s.state = State.SYN_RECEIVED;
-      streams.put(id, s);
-      accepts.offer(s);
+      if (accepts.size() >= ACCEPT_BACKLOG) {
+        refused = true;
+      } else {
+        streams.put(id, s);
+        accepts.offer(s);
+      }
     }
     byte[] body = null;
     if (type == DATA && length > 0) {
       body = new byte[length];
       in.readFully(body);
+    }
+    if (refused) {
+      frame(WINDOW_UPDATE, RST, id, 0, null, 0);
+      return;
     }
     if (s == null) {
       return; // a stream we already forgot: its frames are dropped, as Go does
@@ -290,6 +309,7 @@ public final class Yamux implements Closeable {
     private int head;
     private int recvWindow = WINDOW;
     private int sendWindow = WINDOW;
+    private boolean discard;
 
     Stream(Yamux session, int id) {
       this.session = session;
@@ -376,6 +396,25 @@ public final class Yamux implements Closeable {
       session.frame(WINDOW_UPDATE, flags, id, 0, null, 0);
     }
 
+    /**
+     * Done with a stream qits-public opened: half-closes it, drops what it buffered and forgets it,
+     * so a peer that never closes its side holds no memory here. Its later frames are dropped.
+     */
+    public void finish() {
+      synchronized (this) {
+        discard = true;
+        buffered.clear();
+        bufferedBytes = 0;
+        head = 0;
+      }
+      try {
+        close();
+      } catch (IOException ignored) {
+        // the session is gone; so is the stream
+      }
+      session.forget(this);
+    }
+
     /** Aborts: RST, the peer's read fails. */
     public void reset() {
       synchronized (this) {
@@ -418,6 +457,9 @@ public final class Yamux implements Closeable {
     }
 
     synchronized void receive(byte[] body) throws IOException {
+      if (discard) {
+        return;
+      }
       if (body.length > recvWindow) {
         throw new IOException("stream " + id + " overran its window");
       }
@@ -427,7 +469,10 @@ public final class Yamux implements Closeable {
       notifyAll();
     }
 
-    synchronized void grow(int delta) {
+    synchronized void grow(int delta) throws IOException {
+      if (delta < 0 || (long) sendWindow + delta > Integer.MAX_VALUE) {
+        throw new IOException("stream " + id + " got a window update of " + delta);
+      }
       sendWindow += delta;
       notifyAll();
     }

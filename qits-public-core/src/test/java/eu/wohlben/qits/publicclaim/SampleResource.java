@@ -9,6 +9,13 @@ import jakarta.ws.rs.PathParam;
 @Path("/sample/public")
 public class SampleResource {
 
+  /** What marks the request: the claimed prefix header, as the application sees it. */
+  @GET
+  @Path("/mark")
+  public String mark(@HeaderParam("X-Qits-Public-Prefix") String prefix) {
+    return "prefix=" + prefix;
+  }
+
   @GET
   @Path("/{name}")
   public String hello(@PathParam("name") String name, @HeaderParam("Host") String host) {

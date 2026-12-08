@@ -7,7 +7,8 @@
     <!-- Claims public paths on qits-public (qits-3292, qits-3523): the service dials
          public.qits.<domain>:443 through the internet with its workload certificate, claims the
          prefixes of its .config/qits/public.yml, and serves each request qits-public sends back
-         over that session by splicing it to its own HTTP port. The Java twin of the Go package
+         over that session: it parses and checks each one and sends one clean request to its own HTTP
+         port (no byte splice; qits-public is treated as hostile). The Java twin of the Go package
          qits-integrations-golib/publicclaim; the wire is pinned by the Go golden files copied
          into src/test/resources/wire.
 
@@ -26,6 +27,11 @@
         <dependency>
             <groupId>io.quarkus</groupId>
             <artifactId>quarkus-arc</artifactId>
+        </dependency>
+        <dependency>
+            <!-- The Router: PublicRequestRoute marks a public request inside the service. -->
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-vertx-http</artifactId>
         </dependency>
         <dependency>
             <!-- WorkloadCertificate: the client certificate the claim is made with. -->

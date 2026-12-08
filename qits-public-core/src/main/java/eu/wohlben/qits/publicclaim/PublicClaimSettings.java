@@ -28,7 +28,8 @@ public record PublicClaimSettings(
     String targetHost,
     Optional<Integer> targetPort,
     Duration releaseGrace,
-    Duration drainTimeout) {
+    Duration drainTimeout,
+    Guard guard) {
 
   public static final String PREFIX = "qits.public.";
   public static final String ENABLED = PREFIX + "enabled";
@@ -39,6 +40,15 @@ public record PublicClaimSettings(
   public static final String TARGET_PORT = PREFIX + "target-port";
   public static final String RELEASE_GRACE = PREFIX + "release-grace";
   public static final String DRAIN_TIMEOUT = PREFIX + "drain-timeout";
+  public static final String PUBLIC_HOST = PREFIX + "public-host";
+  public static final String EXTRA_HEADERS = PREFIX + "extra-headers";
+  public static final String MAX_HEADER_BYTES = PREFIX + "max-header-bytes";
+  public static final String MAX_BODY_BYTES = PREFIX + "max-body-bytes";
+  public static final String HEADER_TIMEOUT = PREFIX + "header-timeout";
+  public static final String BODY_TIMEOUT = PREFIX + "body-timeout";
+  public static final String IDLE_TIMEOUT = PREFIX + "idle-timeout";
+  public static final String MAX_STREAMS = PREFIX + "max-streams";
+  public static final String STREAMS_PER_SECOND = PREFIX + "streams-per-second";
 
   /** Where the claim file sits on the classpath: the service's pom copies .config/qits there. */
   public static final String RESOURCE_DIR = "qits/";
@@ -99,21 +109,41 @@ public record PublicClaimSettings(
     if (host.isBlank() || host.startsWith(".") || host.contains("..") || port <= 0 || port > 65535) {
       return refuse(ADDRESS + " '" + address + "' names no usable host", file);
     }
+    Guard guard;
+    try {
+      guard =
+          new Guard(
+              get(config, PUBLIC_HOST).orElse(serverName != null ? serverName : host),
+              get(config, EXTRA_HEADERS)
+                  .map(v -> java.util.Arrays.stream(v.split(",")).map(String::strip).filter(x -> !x.isEmpty()).toList())
+                  .orElse(List.of()),
+              (int) count(config, MAX_HEADER_BYTES, Guard.DEFAULT_MAX_HEADER_BYTES),
+              count(config, MAX_BODY_BYTES, Guard.DEFAULT_MAX_BODY_BYTES),
+              duration(config, HEADER_TIMEOUT, Guard.DEFAULT_HEADER_TIMEOUT),
+              duration(config, BODY_TIMEOUT, Guard.DEFAULT_BODY_TIMEOUT),
+              duration(config, IDLE_TIMEOUT, Guard.DEFAULT_IDLE_TIMEOUT),
+              (int) count(config, MAX_STREAMS, Guard.DEFAULT_MAX_STREAMS),
+              (int) count(config, STREAMS_PER_SECOND, Guard.DEFAULT_STREAMS_PER_SECOND));
+    } catch (IllegalArgumentException e) {
+      return refuse(e.getMessage(), file);
+    }
     return new PublicClaimSettings(
         prefixes, null, null, host, port, serverName, file, service, version, targetHost, targetPort,
-        grace, drain);
+        grace, drain, guard);
   }
 
   private static PublicClaimSettings off(
       String why, String file, String service, String version, String targetHost,
       Optional<Integer> targetPort, Duration grace, Duration drain) {
     return new PublicClaimSettings(
-        List.of(), why, null, null, 0, null, file, service, version, targetHost, targetPort, grace, drain);
+        List.of(), why, null, null, 0, null, file, service, version, targetHost, targetPort, grace, drain,
+        null);
   }
 
   private static PublicClaimSettings refuse(String why, String file) {
     return new PublicClaimSettings(
-        List.of(), null, why, null, 0, null, file, null, null, null, Optional.empty(), null, null);
+        List.of(), null, why, null, 0, null, file, null, null, null, Optional.empty(), null, null,
+        null);
   }
 
   /**
@@ -149,6 +179,24 @@ public record PublicClaimSettings(
     } catch (RuntimeException e) {
       throw new IllegalArgumentException(key + " '" + raw.get() + "' is not a positive duration such as 5s");
     }
+  }
+
+  /** A positive whole number; a bound that is not one refuses the start. */
+  static long count(Config config, String key, long def) {
+    Optional<String> raw = get(config, key);
+    if (raw.isEmpty()) {
+      return def;
+    }
+    long v;
+    try {
+      v = Long.parseLong(raw.get());
+    } catch (NumberFormatException e) {
+      v = -1;
+    }
+    if (v <= 0 || v > Integer.MAX_VALUE && !key.equals(MAX_BODY_BYTES)) {
+      throw new IllegalArgumentException(key + " '" + raw.get() + "' is not a positive whole number");
+    }
+    return v;
   }
 
   private static Optional<String> get(Config config, String key) {

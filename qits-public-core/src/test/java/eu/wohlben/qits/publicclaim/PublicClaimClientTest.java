@@ -79,7 +79,7 @@ class PublicClaimClientTest {
                 List.of("/a"), "127.0.0.1", port, FakePublic.NAME, anchors.workload(app).keyManager(),
                 trust, app, "2026.1208.1", app + "-host", null, () -> target,
                 Duration.ofMillis(200), Duration.ofSeconds(3), Duration.ofSeconds(2),
-                Duration.ofMillis(50), Duration.ofMillis(400), keepAlive));
+                Duration.ofMillis(50), Duration.ofMillis(400), keepAlive, null));
     closing.add(c::stop);
     c.start();
     return c;
@@ -277,43 +277,18 @@ class PublicClaimClientTest {
     assertEquals("503", fake.request("/a"));
   }
 
-  /** WebSocket and other upgrades: after the 101 the bytes pass both ways unchanged. */
+  /** qits-3523: no upgrade reaches the service; HostileHostTest holds the other rules. */
   @Test
-  void anUpgradedConnectionPassesBytesBothWays() throws Exception {
-    try (ServerSocket echo = new ServerSocket(0, 5, InetAddress.getLoopbackAddress())) {
-      Thread.ofVirtual()
-          .start(
-              () -> {
-                try (Socket s = echo.accept()) {
-                  InputStream in = s.getInputStream();
-                  StringBuilder head = new StringBuilder();
-                  while (!head.toString().endsWith("\r\n\r\n")) {
-                    head.append((char) in.read());
-                  }
-                  OutputStream out = s.getOutputStream();
-                  out.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: test\r\nConnection: Upgrade\r\n\r\n"
-                      .getBytes(StandardCharsets.US_ASCII));
-                  in.transferTo(out);
-                } catch (IOException ignored) {
-                  // the test ended
-                }
-              });
-      FakePublic fake = fake(0);
-      client(fake.port(), "qits-onboarding-service", publicCa.trust(), echo.getLocalPort());
-      eventually("claimed", () -> fake.holder.get() != null);
-      Yamux.Stream s = fake.holder.get().yamux().open();
-      byte[] upgrade = ("GET /a/socket HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: test\r\n\r\n")
-          .getBytes(StandardCharsets.US_ASCII);
-      s.write(upgrade, 0, upgrade.length);
-      String head = readHead(s.input());
-      assertTrue(head.startsWith("HTTP/1.1 101"), head);
-      for (String frame : List.of("one", "two", "a longer third frame")) {
-        byte[] b = frame.getBytes(StandardCharsets.UTF_8);
-        s.write(b, 0, b.length);
-        assertEquals(frame, new String(s.input().readNBytes(b.length), StandardCharsets.UTF_8));
-      }
-      s.close();
-    }
+  void anUpgradeIsRefused() throws Exception {
+    FakePublic fake = fake(0);
+    client(fake.port());
+    eventually("claimed", () -> fake.holder.get() != null);
+    Yamux.Stream s = fake.holder.get().yamux().open();
+    byte[] upgrade = ("GET /a/socket HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: test\r\n\r\n")
+        .getBytes(StandardCharsets.US_ASCII);
+    s.write(upgrade, 0, upgrade.length);
+    String head = readHead(s.input());
+    assertTrue(head.startsWith("HTTP/1.1 400"), head);
   }
 
   static String readHead(InputStream in) throws IOException {
@@ -337,7 +312,7 @@ class PublicClaimClientTest {
     FakePublic fake = fake(0);
     client(fake.port(), "qits-onboarding-service", publicCa.trust(), closed);
     eventually("claimed", () -> fake.holder.get() != null);
-    assertEquals("HTTP/1.1 502 Bad Gateway ", fake.request("/a"));
+    assertTrue(fake.request("/a").startsWith("HTTP/1.1 502 Bad Gateway"));
   }
 
   @Test
@@ -345,16 +320,16 @@ class PublicClaimClientTest {
     var km = anchors.workload("x").keyManager();
     assertThrows(IllegalArgumentException.class, () -> new PublicClaimClient.Options(
         List.of(), "public.qits.example.test", 443, null, km, null, null, null, null, null, () -> 1,
-        null, null, null, null, null, null));
+        null, null, null, null, null, null, null));
     assertThrows(IllegalArgumentException.class, () -> new PublicClaimClient.Options(
         List.of("/a"), " ", 443, null, km, null, null, null, null, null, () -> 1,
-        null, null, null, null, null, null));
+        null, null, null, null, null, null, null));
     assertThrows(IllegalArgumentException.class, () -> new PublicClaimClient.Options(
         List.of("/a"), "public.qits.example.test", 0, null, km, null, null, null, null, null, () -> 1,
-        null, null, null, null, null, null));
+        null, null, null, null, null, null, null));
     var o = new PublicClaimClient.Options(
         List.of("/a"), "public.qits.example.test", 443, null, km, null, null, null, null, null, () -> 1,
-        null, null, null, null, null, null);
+        null, null, null, null, null, null, null);
     assertEquals("public.qits.example.test", o.serverName());
     assertEquals("127.0.0.1", o.targetHost());
     assertEquals(Duration.ofSeconds(1), o.releaseGrace());

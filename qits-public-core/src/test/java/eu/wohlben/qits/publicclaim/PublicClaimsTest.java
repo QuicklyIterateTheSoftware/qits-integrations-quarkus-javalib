@@ -26,4 +26,26 @@ class PublicClaimsTest {
     assertEquals("qits-sample-service", claim.service());
     assertEquals("HTTP/1.1 200 OK hello world via " + FakePublic.NAME, fake.request("/sample/public/world"));
   }
+
+  /**
+   * qits-3523: the application tells a public request by the socket it came on: it carries the
+   * claimed prefix. A request that did not come from qits-public loses a prefix header it forged.
+   */
+  @Test
+  void aPublicRequestIsMarkedAndAForgedMarkIsDropped() throws Exception {
+    FakePublic fake = FakePublicResource.fake;
+    PublicClaimClientTest.eventually("claimed", () -> fake.holder.get() != null);
+    assertEquals("HTTP/1.1 200 OK prefix=/sample/public", fake.request("/sample/public/mark"));
+    var direct =
+        java.net.http.HttpClient.newHttpClient()
+            .send(
+                java.net.http.HttpRequest.newBuilder(java.net.URI.create(url + "sample/public/mark"))
+                    .header("X-Qits-Public-Prefix", "/sample/public")
+                    .build(),
+                java.net.http.HttpResponse.BodyHandlers.ofString());
+    assertEquals("prefix=null", direct.body());
+  }
+
+  @io.quarkus.test.common.http.TestHTTPResource("/")
+  java.net.URL url;
 }
