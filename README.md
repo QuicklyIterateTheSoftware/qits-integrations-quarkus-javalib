@@ -1,7 +1,7 @@
 # qits-integrations-quarkus-javalib
 
 Quarkus glue every qits service needs and no service owns. The reactor is
-`eu.wohlben.qits:qits-integrations-quarkus`, with twelve modules today:
+`eu.wohlben.qits:qits-integrations-quarkus`, with thirteen modules today:
 
 | Module | Coordinates | What it is |
 | --- | --- | --- |
@@ -15,6 +15,7 @@ Quarkus glue every qits service needs and no service owns. The reactor is
 | `qits-telemetry-core/` | `eu.wohlben.qits:qits-telemetry-core` | Telemetry export that carries a bearer: CDI `SpanExporter`/`LogRecordExporter`/`MetricExporter` beans on the upstream OTLP/HTTP builders, whose header supplier attaches the `qits` oidc client's current token on every export. |
 | `qits-trust-core/` | `eu.wohlben.qits:qits-trust-core` | The platform's trust anchors as a bean: `TrustAnchors` fetches qits-certificates' CA bundle in the background with the `qits` oidc client's bearer, revalidates it by ETag, accepts only CA certificates, and hands creators `QITS_TRUST_ANCHORS=<pem>`. `PlatformTrust` trusts the platform CA in the service itself, and `WorkloadCertificate` keeps the service's own client certificate (opt-in). |
 | `qits-ingress-core/` | `eu.wohlben.qits:qits-ingress-core` | What a service needs to take requests from the internet itself: TLS on 443 from the deployer's certificate files with in-place renewal, a default-deny gate that accepts every platform credential form, the docker `/token` realm, a session gate, CORS, the WebSocket bearer subprotocol, the `X-Qits-*` strip, and 421 for a foreign host. Off until the deployer hands the service the certificate (`tls: wildcard`), decided at run time. |
+| `qits-public-core/` | `eu.wohlben.qits:qits-public-core` | Claims the service's public paths on qits-public (`https://public.qits.<domain>/<prefix>`): dials the public name through the internet with the workload certificate, claims what `.config/qits/public.yml` declares, and splices each request qits-public sends back to the service's own HTTP port. Off unless the service ships its claim file. |
 | `qits-service-mock/` | `eu.wohlben.qits:qits-service-mock` | Recording mocks of platform services for cross-service integration tests: the generic `MockService` (stub JSON routes, record every request), plus `idp.MockIdp` adding the one thing canned JSON can't fake — key material and RS256 token minting. Test scope for consumers. |
 | `qits-pact-consumer/` | `eu.wohlben.qits:qits-pact-consumer` | The consumer half of the contracts: reads providers' golden masters off the test classpath and turns a (provider state, operation) into a pact row that binds only what the consumer reads. Test scope for consumers. |
 
@@ -2186,6 +2187,114 @@ on.
 `WildcardTls` is a default bean. A service that still registers its own `KeyStoreProvider` named
 `qits-wildcard` (qits-mirror-service up to 2026.1207.72920, `DirectTls`) keeps its own, and the
 library's steps aside. Delete such a provider when you adopt this version; nothing else changes.
+
+---
+
+# qits-public-core
+
+## What it is
+
+The Java twin of Go's `qits-integrations-golib/publicclaim` (qits-3292, qits-3523). A service that
+declares public paths in `.config/qits/public.yml` claims them on qits-public, and the requests to
+`https://public.qits.<domain>/<prefix>…` come to it over a session the service itself opened.
+
+- **Through the internet, like any outside client.** It dials `public.qits.${QITS_DOMAIN}:443`:
+  TLS 1.3, qits-public checked against the system's public CAs, ALPN `qits-public/1`, and the
+  service's workload certificate (qits-trust-core) as the client certificate. No internal address.
+- **One yamux session.** The first stream is the control stream (JSON lines): `claim` (prefixes,
+  service, version, instance), then `claimed` or `refused`. Every stream qits-public opens is one
+  HTTP/1.1 request. The yamux codec is this module's own (no maintained Java yamux exists); the Go
+  golden files in `src/test/resources/wire` pin its bytes on both sides.
+- **Requests go to the service's own HTTP port on loopback**, spliced byte for byte. So the
+  service's filters, its auth, WebSocket upgrades, SSE and long downloads work unchanged, and the
+  splice is plain sockets on virtual threads, which a native image runs as the JVM does. In-process
+  dispatch would need Vert.x internals to inject a request and would bypass nothing worth
+  bypassing.
+- **`goaway`** (the qits-public task is stopping): a new session is dialled at once and the old one
+  serves on until qits-public ends it, so a qits-public release fails no request.
+- **A lost or refused session** is dialled again after 0.5 s, doubling to 30 s. A ping every 30 s,
+  as Go's yamux sends, notices a peer that stopped answering (10 s) without waiting for TCP.
+- **Shutdown:** at the start of Quarkus' shutdown delay (or at shutdown without one) it sends
+  `release`, takes requests for 1 s more, finishes in-flight ones up to 20 s, then closes.
+
+## Adoption
+
+```xml
+<dependency>
+    <groupId>eu.wohlben.qits</groupId>
+    <artifactId>qits-public-core</artifactId>
+    <version>${qits-integrations-quarkus.version}</version>
+</dependency>
+```
+
+The claim file is the one the deployer reads. Copy it onto the classpath, so the image carries the
+same file the release declared:
+
+```xml
+<build>
+    <resources>
+        <resource>
+            <directory>src/main/resources</directory>
+        </resource>
+        <resource>
+            <directory>${project.basedir}/../.config/qits</directory> <!-- the repository root -->
+            <includes>
+                <include>public.yml</include>
+                <include>public.*.yml</include>
+            </includes>
+            <targetPath>qits</targetPath>
+        </resource>
+    </resources>
+</build>
+```
+
+```properties
+qits.workload-certificate.enabled=true
+```
+
+The module reads `qits/public.yml`, or `qits/public.<variant>.yml` when the deployer sets
+`QITS_VARIANT`, as the deployer does. A native image includes those files through the module's
+`META-INF/native-image/.../resource-config.json`; nothing to add.
+
+## It refuses to start
+
+- on a claim file the deployer's rules refuse (`ClaimFile`, the same rules as
+  `PublicDeclarationParser`);
+- on a claim file with paths and no address (`QITS_DOMAIN` blank, no `qits.public.address`);
+- on a claim file with paths and `qits.workload-certificate.enabled` not `true`;
+- on a duration it cannot read.
+
+Without a claim file, with `claims: []`, or with `qits.public.enabled=false`, it does nothing.
+
+## Config
+
+| Key | Default | |
+| --- | --- | --- |
+| `qits.public.enabled` | `true` | `false`: nothing is claimed. |
+| `qits.public.address` | `public.qits.${QITS_DOMAIN}:443` | qits-public's public name. |
+| `qits.public.server-name` | the address's host | The name qits-public's certificate must carry. |
+| `qits.public.variant` | `${QITS_VARIANT}` | Which claim file is read. |
+| `qits.public.target-host` | `127.0.0.1` | Where the service's HTTP server listens. |
+| `qits.public.target-port` | `quarkus.http.port` (`quarkus.http.test-port` in tests) | Read when the first request comes. |
+| `qits.public.release-grace` | `1s` | Requests still taken after `release`. |
+| `qits.public.drain-timeout` | `20s` | The longest wait for in-flight requests at shutdown. |
+
+Every default is in code; the module ships no defaults file, so in both builds the service's own
+line wins (`NativeResolutionTest`). Durations are parsed by the module (`500ms`, `5s`, `2m`,
+`PT5S`), not by a converter, for the same reason.
+
+## Tests
+
+- `WireTest`: Java writes Go's control lines, and a Java session doing what the Go session did
+  writes Go's bytes, as client and as server (the golden files of
+  `qits-integrations-golib/publicclaim/testdata/wire`). Copy them again when Go's change.
+- `PublicClaimClientTest`: the Go client's tests against `FakePublic`, a Java test double of
+  qits-public speaking the real protocol: claim and request, hand-over between two clients,
+  `goaway` to the next task behind a mesh, qits-public restarting, a lost session, a silent peer, a refused claim,
+  a server outside the trusted roots, release with a request in flight, an upgraded connection, 502
+  when the service does not listen, and no internal address in the sources.
+- `PublicClaimsTest` (QuarkusTest): the claim file from the classpath, the claim at startup, a
+  request to the application's own REST endpoint.
 
 ---
 

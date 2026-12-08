@@ -1,0 +1,4 @@
+# The sample service's claim file, as a service's pom copies .config/qits/public.yml.
+version: 1
+claims:
+  - prefix: /sample/public

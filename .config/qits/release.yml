@@ -10,6 +10,7 @@ artifacts:
   - { type: maven, name: "eu.wohlben.qits:qits-telemetry-core", path: qits-telemetry-core, sbom: qits-telemetry-core/target/sbom.json }
   - { type: maven, name: "eu.wohlben.qits:qits-trust-core", path: qits-trust-core, sbom: qits-trust-core/target/sbom.json, link: [qits-http-core] }
   - { type: maven, name: "eu.wohlben.qits:qits-ingress-core", path: qits-ingress-core, sbom: qits-ingress-core/target/sbom.json }
+  - { type: maven, name: "eu.wohlben.qits:qits-public-core", path: qits-public-core, sbom: qits-public-core/target/sbom.json, link: [qits-trust-core] }
   - { type: maven, name: "eu.wohlben.qits:qits-service-mock", path: qits-service-mock, sbom: qits-service-mock/target/sbom.json, link: [qits-id-core] }
   - { type: maven, name: "eu.wohlben.qits:qits-pact-consumer", path: qits-pact-consumer, sbom: qits-pact-consumer/target/sbom.json }
 

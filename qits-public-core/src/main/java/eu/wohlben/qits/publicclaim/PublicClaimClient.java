@@ -1,0 +1,507 @@
+package eu.wohlben.qits.publicclaim;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
+import java.time.Duration;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntSupplier;
+import javax.net.ssl.KeyManager;
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.TrustManagerFactory;
+import javax.net.ssl.X509KeyManager;
+import javax.net.ssl.X509TrustManager;
+import org.jboss.logging.Logger;
+
+/**
+ * Claims public paths on qits-public and serves what comes back (qits-3292, qits-3523), the Java
+ * twin of Go's {@code publicclaim}:
+ *
+ * <ul>
+ *   <li>Dials {@code public.qits.<domain>:443} through the internet, like any outside client: TLS
+ *       1.3, the server checked against the system's public CAs, ALPN {@code qits-public/1}, the
+ *       workload certificate as the client certificate. No internal address.
+ *   <li>One yamux session at a time. The first stream it opens is the control stream (JSON lines):
+ *       {@code claim}, then {@code claimed} or {@code refused}. Every stream qits-public opens is one
+ *       HTTP/1.1 request, spliced byte for byte to the service's own HTTP port on loopback.
+ *   <li>{@code goaway} (the qits-public task is stopping): a new session is dialled at once; the
+ *       old one serves on until qits-public ends it, so no request fails.
+ *   <li>A lost or refused session is dialled again after 0.5 s, doubling to 30 s.
+ *   <li>{@link #stop()}: {@code release}, requests still taken for the release grace, in-flight
+ *       ones finished up to the drain timeout, then the session closes.
+ * </ul>
+ */
+public final class PublicClaimClient {
+
+  /** The registration protocol on qits-public's public port. */
+  public static final String ALPN = "qits-public/1";
+
+  private static final Logger LOG = Logger.getLogger(PublicClaimClient.class);
+  private static final byte[] BAD_GATEWAY =
+      "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+          .getBytes(StandardCharsets.US_ASCII);
+
+  /**
+   * What the client needs.
+   *
+   * @param prefixes the prefixes to claim, as the claim file declares them
+   * @param host qits-public's public name, or an address with {@code serverName} set
+   * @param port 443 in the platform
+   * @param serverName the name qits-public's certificate must carry; null means {@code host}
+   * @param keyManager the workload certificate
+   * @param trustManager null for the system's public CAs (the platform); tests pass their own
+   * @param service, version, instance named in the claim, for qits-public's log
+   * @param targetHost, targetPort where the service's own HTTP server listens
+   */
+  public record Options(
+      List<String> prefixes,
+      String host,
+      int port,
+      String serverName,
+      X509KeyManager keyManager,
+      X509TrustManager trustManager,
+      String service,
+      String version,
+      String instance,
+      String targetHost,
+      IntSupplier targetPort,
+      Duration releaseGrace,
+      Duration drainTimeout,
+      Duration claimTimeout,
+      Duration firstBackoff,
+      Duration maxBackoff,
+      Duration keepAlive) {
+
+    public Options {
+      if (prefixes == null || prefixes.isEmpty()) {
+        throw new IllegalArgumentException("no prefixes to claim");
+      }
+      prefixes = List.copyOf(prefixes);
+      if (host == null || host.isBlank()) {
+        throw new IllegalArgumentException("no address of qits-public");
+      }
+      if (port <= 0 || port > 65535) {
+        throw new IllegalArgumentException("port " + port + " is no port");
+      }
+      Objects.requireNonNull(keyManager, "keyManager");
+      Objects.requireNonNull(targetPort, "targetPort");
+      serverName = serverName == null || serverName.isBlank() ? host : serverName;
+      targetHost = targetHost == null || targetHost.isBlank() ? "127.0.0.1" : targetHost;
+      releaseGrace = or(releaseGrace, Duration.ofSeconds(1));
+      drainTimeout = or(drainTimeout, Duration.ofSeconds(20));
+      claimTimeout = or(claimTimeout, Duration.ofSeconds(15));
+      firstBackoff = or(firstBackoff, Duration.ofMillis(500));
+      maxBackoff = or(maxBackoff, Duration.ofSeconds(30));
+      keepAlive = or(keepAlive, Duration.ofSeconds(30));
+    }
+
+    private static Duration or(Duration d, Duration def) {
+      return d == null || d.isZero() || d.isNegative() ? def : d;
+    }
+  }
+
+  private final Options options;
+  private final SSLContext tls;
+  private final Set<Live> sessions = ConcurrentHashMap.newKeySet();
+  private final AtomicBoolean stopping = new AtomicBoolean();
+  private final AtomicInteger claims = new AtomicInteger();
+  private final Object pause = new Object();
+  private Thread loop;
+
+  public PublicClaimClient(Options options) {
+    this.options = options;
+    try {
+      TrustManager trust = options.trustManager();
+      if (trust == null) {
+        TrustManagerFactory f = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        f.init((KeyStore) null);
+        trust = f.getTrustManagers()[0];
+      }
+      tls = SSLContext.getInstance("TLSv1.3");
+      tls.init(new KeyManager[] {options.keyManager()}, new TrustManager[] {trust}, null);
+    } catch (GeneralSecurityException e) {
+      throw new IllegalStateException("no TLS 1.3 context in this JVM", e);
+    }
+  }
+
+  /** Starts claiming in the background. */
+  public synchronized void start() {
+    if (loop == null) {
+      loop = Thread.ofVirtual().name("qits-public-claim").start(this::run);
+    }
+  }
+
+  /** How many times a claim was granted; for tests and logs. */
+  public int claimsGranted() {
+    return claims.get();
+  }
+
+  /** Releases the claim, finishes in-flight requests and closes every session. */
+  public void stop() {
+    if (!stopping.compareAndSet(false, true)) {
+      return;
+    }
+    synchronized (pause) {
+      pause.notifyAll();
+    }
+    List<Live> live = List.copyOf(sessions);
+    for (Live l : live) {
+      l.release();
+    }
+    sleep(options.releaseGrace());
+    long until = System.nanoTime() + options.drainTimeout().toNanos();
+    for (Live l : live) {
+      l.accepting = false;
+    }
+    for (Live l : live) {
+      l.drain(until);
+      l.yamux.close();
+    }
+    Thread t;
+    synchronized (this) {
+      t = loop;
+    }
+    if (t != null) {
+      try {
+        t.join(Duration.ofSeconds(5));
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+    }
+  }
+
+  private void run() {
+    Duration backoff = options.firstBackoff();
+    while (!stopping.get()) {
+      Outcome outcome = session();
+      if (stopping.get()) {
+        return;
+      }
+      if (outcome == Outcome.GOAWAY) {
+        backoff = options.firstBackoff();
+        continue;
+      }
+      if (outcome == Outcome.CLAIMED_THEN_LOST) {
+        backoff = options.firstBackoff();
+      }
+      synchronized (pause) {
+        if (!stopping.get()) {
+          try {
+            pause.wait(Math.max(1, backoff.toMillis()));
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+          }
+        }
+      }
+      backoff = backoff.multipliedBy(2);
+      if (backoff.compareTo(options.maxBackoff()) > 0) {
+        backoff = options.maxBackoff();
+      }
+    }
+  }
+
+  private enum Outcome {
+    GOAWAY,
+    CLAIMED_THEN_LOST,
+    FAILED
+  }
+
+  /** One session: dial, claim, serve; returns at goaway or when the session ends. */
+  private Outcome session() {
+    SSLSocket socket;
+    try {
+      socket = dial();
+    } catch (IOException e) {
+      LOG.debugf("qits-public at %s:%d cannot be reached: %s", options.host(), options.port(), e.toString());
+      return Outcome.FAILED;
+    }
+    Live live = new Live();
+    try {
+      live.yamux =
+          new Yamux(socket.getInputStream(), socket.getOutputStream(), socket, true, y -> live.ended());
+      live.control = live.yamux.open();
+      sessions.add(live);
+      if (stopping.get()) {
+        close(live, socket);
+        return Outcome.FAILED;
+      }
+      Thread.ofVirtual().name("qits-public-accept").start(() -> accept(live));
+      Thread.ofVirtual().name("qits-public-keepalive").start(() -> keepAlive(live));
+      live.send(
+          Message.claim(options.prefixes(), options.service(), options.version(), options.instance()));
+    } catch (IOException e) {
+      LOG.debugf("the claim could not be sent: %s", e.toString());
+      close(live, socket);
+      return Outcome.FAILED;
+    }
+    Thread timer =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  try {
+                    Thread.sleep(options.claimTimeout());
+                    if (!live.claimed) {
+                      LOG.warnf("qits-public sent no answer to the claim within %s", options.claimTimeout());
+                      live.yamux.close();
+                    }
+                  } catch (InterruptedException ignored) {
+                    // answered
+                  }
+                });
+    BufferedReader lines =
+        new BufferedReader(new InputStreamReader(live.control.input(), StandardCharsets.UTF_8));
+    try {
+      String line;
+      while ((line = lines.readLine()) != null) {
+        Message m;
+        try {
+          m = Message.parse(line);
+        } catch (IllegalArgumentException e) {
+          LOG.warnf("qits-public sent an unreadable control line: %s", e.getMessage());
+          continue;
+        }
+        switch (String.valueOf(m.op())) {
+          case Message.CLAIMED -> {
+            live.claimed = true;
+            timer.interrupt();
+            claims.incrementAndGet();
+            LOG.infof("qits-public granted %s (task %s)", m.prefixes(), m.task());
+          }
+          case Message.REFUSED -> {
+            timer.interrupt();
+            LOG.warnf(
+                "qits-public refused the claim: %s%s",
+                m.reason(), m.prefix() == null ? "" : " (" + m.prefix() + ")");
+            live.yamux.close();
+            return Outcome.FAILED;
+          }
+          case Message.GOAWAY -> {
+            LOG.infof("qits-public's task is stopping: a new session is dialled; this one serves on");
+            Thread.ofVirtual().start(() -> drainControl(live, lines));
+            return Outcome.GOAWAY;
+          }
+          case Message.REVOKED -> LOG.warnf("qits-public revoked %s", m.prefix());
+          default -> LOG.debugf("qits-public sent an unknown control op %s", m.op());
+        }
+      }
+    } catch (IOException e) {
+      LOG.debugf("the control stream ended: %s", e.toString());
+    } finally {
+      timer.interrupt();
+    }
+    live.yamux.close();
+    if (live.claimed && !stopping.get()) {
+      LOG.warnf("the session with qits-public was lost; dialling again");
+    }
+    return live.claimed ? Outcome.CLAIMED_THEN_LOST : Outcome.FAILED;
+  }
+
+  /**
+   * A ping every keepAlive, as Go's yamux does (30 s): a session whose peer stops answering within
+   * 10 s is closed and dialled again, rather than waiting for TCP to notice.
+   */
+  private void keepAlive(Live live) {
+    while (!live.yamux.isClosed()) {
+      try {
+        Thread.sleep(options.keepAlive());
+        if (!live.yamux.isClosed() && !live.yamux.ping(10_000)) {
+          LOG.warnf("qits-public stopped answering pings; the session is closed");
+          live.yamux.close();
+        }
+      } catch (InterruptedException e) {
+        return;
+      } catch (IOException e) {
+        return;
+      }
+    }
+  }
+
+  private void drainControl(Live live, BufferedReader lines) {
+    try {
+      String line;
+      while ((line = lines.readLine()) != null) {
+        LOG.debugf("a control line after goaway: %s", line);
+      }
+    } catch (IOException ignored) {
+      // the session ended
+    }
+  }
+
+  private SSLSocket dial() throws IOException {
+    Socket plain = new Socket();
+    try {
+      plain.connect(new InetSocketAddress(options.host(), options.port()), 10_000);
+      SSLSocket s =
+          (SSLSocket) tls.getSocketFactory().createSocket(plain, options.serverName(), options.port(), true);
+      SSLParameters p = s.getSSLParameters();
+      p.setProtocols(new String[] {"TLSv1.3"});
+      p.setApplicationProtocols(new String[] {ALPN});
+      p.setServerNames(List.of(new SNIHostName(options.serverName())));
+      p.setEndpointIdentificationAlgorithm("HTTPS");
+      s.setSSLParameters(p);
+      s.setSoTimeout(10_000);
+      s.startHandshake();
+      if (!ALPN.equals(s.getApplicationProtocol())) {
+        s.close();
+        throw new IOException("the server does not speak " + ALPN);
+      }
+      s.setSoTimeout(0);
+      return s;
+    } catch (IOException | RuntimeException e) {
+      plain.close();
+      throw e instanceof IOException io ? io : new IOException(e);
+    }
+  }
+
+  private void accept(Live live) {
+    try {
+      Yamux.Stream s;
+      while ((s = live.yamux.accept()) != null) {
+        if (!live.accepting) {
+          s.reset();
+          continue;
+        }
+        Yamux.Stream stream = s;
+        live.inflight.incrementAndGet();
+        Thread.ofVirtual().name("qits-public-request").start(() -> splice(live, stream));
+      }
+    } catch (IOException ignored) {
+      // the session ended
+    }
+  }
+
+  /** One request: the stream spliced to the service's own HTTP port, both ways, byte for byte. */
+  private void splice(Live live, Yamux.Stream stream) {
+    try (Socket local = new Socket()) {
+      try {
+        local.connect(new InetSocketAddress(options.targetHost(), options.targetPort().getAsInt()), 5_000);
+      } catch (IOException e) {
+        LOG.warnf("the service's own HTTP port cannot be reached: %s", e.toString());
+        stream.write(BAD_GATEWAY, 0, BAD_GATEWAY.length);
+        stream.close();
+        return;
+      }
+      Thread up =
+          Thread.ofVirtual()
+              .start(
+                  () -> {
+                    try {
+                      copy(stream.input(), local.getOutputStream());
+                      local.shutdownOutput();
+                    } catch (IOException ignored) {
+                      // either side went away
+                    }
+                  });
+      try {
+        copy(local.getInputStream(), stream.output());
+        stream.close();
+      } catch (IOException e) {
+        stream.reset();
+      }
+      up.join(Duration.ofSeconds(30));
+    } catch (IOException e) {
+      stream.reset();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      stream.reset();
+    } finally {
+      live.done();
+    }
+  }
+
+  private static void copy(InputStream in, OutputStream out) throws IOException {
+    byte[] buf = new byte[16 * 1024];
+    int n;
+    while ((n = in.read(buf)) >= 0) {
+      out.write(buf, 0, n);
+      out.flush();
+    }
+  }
+
+  private void close(Live live, Socket socket) {
+    sessions.remove(live);
+    if (live.yamux != null) {
+      live.yamux.close();
+    }
+    try {
+      socket.close();
+    } catch (IOException ignored) {
+      // closing anyway
+    }
+  }
+
+  private static void sleep(Duration d) {
+    try {
+      Thread.sleep(d);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  /** One session's state. */
+  private final class Live {
+    volatile Yamux yamux;
+    volatile Yamux.Stream control;
+    volatile boolean claimed;
+    volatile boolean accepting = true;
+    final AtomicInteger inflight = new AtomicInteger();
+
+    void send(Message m) throws IOException {
+      byte[] b = m.line().getBytes(StandardCharsets.UTF_8);
+      synchronized (this) {
+        control.write(b, 0, b.length);
+      }
+    }
+
+    void release() {
+      try {
+        send(Message.of(Message.RELEASE));
+        LOG.infof("released %s", options.prefixes());
+      } catch (IOException e) {
+        LOG.debugf("the release could not be sent: %s", e.toString());
+      }
+    }
+
+    synchronized void done() {
+      inflight.decrementAndGet();
+      notifyAll();
+    }
+
+    synchronized void drain(long untilNanos) {
+      while (inflight.get() > 0) {
+        long left = untilNanos - System.nanoTime();
+        if (left <= 0) {
+          LOG.warnf("%d requests were cut at the drain timeout", inflight.get());
+          return;
+        }
+        try {
+          wait(Math.max(1, left / 1_000_000));
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          return;
+        }
+      }
+    }
+
+    void ended() {
+      sessions.remove(this);
+    }
+  }
+}
