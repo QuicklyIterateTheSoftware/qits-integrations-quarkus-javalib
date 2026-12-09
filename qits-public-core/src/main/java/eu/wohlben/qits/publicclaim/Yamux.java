@@ -570,6 +570,11 @@ public final class Yamux implements Closeable {
         if (bufferedBytes == 0) {
           head = 0;
         }
+        // The peer sent its FIN: no more data comes, so no window to give back (and after the
+        // session's end there is nobody to give it to).
+        if (state == State.REMOTE_CLOSE || state == State.CLOSED) {
+          return n;
+        }
       }
       windowUpdate();
       return n;
@@ -799,9 +804,16 @@ public final class Yamux implements Closeable {
     }
 
     synchronized void abort() {
-      if (state != State.CLOSED) {
-        state = State.RESET;
+      // The peer finished sending (FIN): what arrived is complete, and a reader still gets it,
+      // then the end, as with Go's yamux. Dropping it lost an answer the peer had sent in full
+      // when it closed the session right after (tenth review). No more data can arrive: the
+      // session is over.
+      if (state == State.REMOTE_CLOSE || state == State.CLOSED) {
+        state = State.CLOSED;
+        notifyAll();
+        return;
       }
+      state = State.RESET;
       drop();
       notifyAll();
     }

@@ -1155,9 +1155,15 @@ class HostileHostTest {
     assertEquals(Duration.ofMillis(1500), client.options().guard().maxRequestDuration());
   }
 
-  /** Sixth review: an answer that keeps moving outlives the idle timeout. */
+  /**
+   * Sixth review: an answer that keeps moving outlives the idle timeout. The answer ticks every 20
+   * ms against an idle timeout of 1 s, and the test asks for ticks well past three idle timeouts,
+   * so a stall of the loaded machine shorter than a second cannot fail it, while a client that cut
+   * on the request's age instead of the answer's silence still would.
+   */
   @Test
   void aMovingAnswerOutlivesTheIdleTimeout() throws Exception {
+    Duration idle = Duration.ofSeconds(1);
     service.createContext(
         "/svc/api/public/events",
         exchange -> {
@@ -1166,29 +1172,39 @@ class HostileHostTest {
             while (true) {
               out.write("data: tick\n\n".getBytes(StandardCharsets.US_ASCII));
               out.flush();
-              Thread.sleep(50);
+              Thread.sleep(20);
             }
           } catch (IOException | InterruptedException ended) {
             // the client cut the answer
           }
         });
-    guard = new Guard(null, null, 0, 0, null, null, Duration.ofMillis(500), 0, Duration.ofSeconds(30));
+    guard = new Guard(null, null, 0, 0, null, null, idle, 0, Duration.ofSeconds(30));
     Yamux y = claimed();
     Yamux.Stream s = y.open();
     byte[] b = get("/svc/api/public/events").getBytes(StandardCharsets.US_ASCII);
     s.write(b, 0, b.length);
     java.io.InputStream in = s.input();
+    long start = System.nanoTime();
+    java.util.concurrent.atomic.AtomicLong lastByte = new java.util.concurrent.atomic.AtomicLong();
     Thread reader = Thread.ofVirtual().start(() -> {
       byte[] buf = new byte[4096];
       try {
         while (in.read(buf) >= 0) {
-          // keep reading
+          lastByte.set(System.nanoTime() - start);
         }
       } catch (IOException ended) {
         // reset
       }
     });
-    assertFalse(reader.join(Duration.ofMillis(2000)), "a moving answer was cut after less than 4 idle timeouts");
+    Duration wanted = idle.multipliedBy(3).plusMillis(500);
+    long deadline = System.nanoTime() + idle.multipliedBy(20).toNanos();
+    while (lastByte.get() < wanted.toNanos() && reader.isAlive() && System.nanoTime() < deadline) {
+      Thread.sleep(50);
+    }
+    assertTrue(
+        lastByte.get() >= wanted.toNanos(),
+        "the answer stopped after " + Duration.ofNanos(lastByte.get()).toMillis()
+            + " ms, before three idle timeouts; reader alive: " + reader.isAlive());
     s.close();
   }
 
