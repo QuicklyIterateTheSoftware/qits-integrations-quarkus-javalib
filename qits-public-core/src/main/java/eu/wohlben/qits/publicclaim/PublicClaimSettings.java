@@ -48,7 +48,6 @@ public record PublicClaimSettings(
   public static final String BODY_TIMEOUT = PREFIX + "body-timeout";
   public static final String IDLE_TIMEOUT = PREFIX + "idle-timeout";
   public static final String MAX_STREAMS = PREFIX + "max-streams";
-  public static final String STREAMS_PER_SECOND = PREFIX + "streams-per-second";
 
   /** Where the claim file sits on the classpath: the service's pom copies .config/qits there. */
   public static final String RESOURCE_DIR = "qits/";
@@ -125,8 +124,7 @@ public record PublicClaimSettings(
               duration(config, HEADER_TIMEOUT, Guard.DEFAULT_HEADER_TIMEOUT),
               duration(config, BODY_TIMEOUT, Guard.DEFAULT_BODY_TIMEOUT),
               duration(config, IDLE_TIMEOUT, Guard.DEFAULT_IDLE_TIMEOUT),
-              (int) count(config, MAX_STREAMS, Guard.DEFAULT_MAX_STREAMS),
-              (int) count(config, STREAMS_PER_SECOND, Guard.DEFAULT_STREAMS_PER_SECOND));
+              (int) count(config, MAX_STREAMS, Guard.DEFAULT_MAX_STREAMS));
     } catch (IllegalArgumentException e) {
       return refuse(e.getMessage(), file);
     }

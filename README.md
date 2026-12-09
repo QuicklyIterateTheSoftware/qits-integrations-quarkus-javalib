@@ -2271,7 +2271,8 @@ qits-public may open any number of streams and send any bytes on them. Per strea
   escape, a `%` left after decoding (double encoding such as `%252e`), bytes that are not valid
   UTF-8 (overlong forms such as `%c0%ae`), a target that is not a path (absolute URL, `*`, authority), `CONNECT`, an `Upgrade`
   header or `Connection: upgrade` (no WebSocket, no h2c), HTTP/2 prior knowledge or any version
-  but HTTP/1.0 and 1.1, obs-fold, a bare CR or LF, a space before a colon, Content-Length with
+  but HTTP/1.0 and 1.1, obs-fold, a bare CR or LF, a control byte other than HTAB (or DEL) in a
+  header value, a space before a colon, Content-Length with
   Transfer-Encoding, two Content-Lengths, any Transfer-Encoding but `chunked`, and a `Trailer`
   header.
 - **reads one request and nothing after it**: no pipelining, no keep-alive. A chunked body is
@@ -2290,10 +2291,11 @@ qits-public may open any number of streams and send any bytes on them. Per strea
 - **sets** `Host` and `X-Forwarded-Host` to the public name (`qits.public.public-host`),
   `X-Forwarded-Proto: https`, `X-Qits-Public-Prefix` to the matched prefix, `Content-Length` or
   `Transfer-Encoding: chunked` from the parsed body, and `Connection: close`.
-- **holds the bounds** below. The stream caps hold for the whole client, across every session.
-  Beyond a stream cap the stream is reset and a WARN `refused streams
-  from qits-public over the cap` is logged at most once a second, with `cap` (`concurrent` or
-  `rate`), `refused`, `active` and the caps.
+- **holds the bounds** below. The stream cap (`max-streams` at a time) holds for the whole client,
+  across every session. A new stream over it waits up to 500 ms for a slot, then is reset alone,
+  and a WARN `refused streams from qits-public over the cap` is logged at most once a second, with
+  `refused`, `active` and `maxStreams`. There is no rate cap in the client: one shared by all users
+  would let one anonymous client get everyone's streams refused. qits-public limits each address.
 
 The yamux layer holds too. A limit that one stream can reach resets that stream only, never the
 session: an anonymous client can make qits-public send any request, and must not cut the other
@@ -2301,7 +2303,8 @@ users of the service.
 
 - **Own allowance:** each served stream and each control stream keeps its own window of 256 KiB,
   which no other stream can use. Only streams not admitted yet (waiting to be accepted) share a
-  budget of 4 MiB over all sessions; a stream refused over the caps is reset at once.
+  budget of 4 MiB per session, so an old task's session cannot starve the new one; a stream
+  refused over the cap is reset at once.
 - **Per stream (reset):** data past that shared budget, on a stream not admitted; more
   than 1024 data frames averaging under 32 bytes (a body sent in 1-byte chunks); a stream over the
   accept backlog of 64. A stream buffers in one array that grows with its bytes up to the window,
@@ -2309,8 +2312,11 @@ users of the service.
 - **Per session (end), only qits-public itself can cause these:** a data frame longer than the
   256 KiB window or a window update that would overflow (before anything is allocated); more than 5
   ping requests a second (burst 20); a control line over 64 KiB; a write to qits-public that blocks
-  for 10 s, or 1024 control frames waiting to be written. Pings and resets are written off the
-  reader thread, so a qits-public that stops reading cannot stall it or hold the shared stream cap.
+  for 10 s, a wait of 10 s for the write lock, or 1024 control frames waiting to be written. Pings
+  and resets are written off the reader thread. When a writer is stuck, the session closes its
+  socket at once (SO_LINGER 0) instead of waiting to send TLS close_notify; every stream is
+  aborted, every waiter woken, and every slot of the stream cap returned, so a qits-public that
+  stops reading cannot stall the client, its later sessions, or `stop()`.
 
 No control line stops the client: one it cannot read is logged and skipped, and any failure of a
 session dials again with backoff. Text from qits-public in the log is cut to 200 characters with
@@ -2375,8 +2381,7 @@ Without a claim file, with `claims: []`, or with `qits.public.enabled=false`, it
 | `qits.public.header-timeout` | `10s` | The wait for the head; then the stream is reset. |
 | `qits.public.body-timeout` | `60s` | The wait for the body, after the head; then reset. |
 | `qits.public.idle-timeout` | `60s` | No byte moving either way; then reset. |
-| `qits.public.max-streams` | `64` | Streams one session serves at a time. |
-| `qits.public.streams-per-second` | `100` | Streams one session opens per second. |
+| `qits.public.max-streams` | `64` | Streams served at a time, over every session. |
 
 No bound can be turned off: `0`, a negative number or an unreadable value refuses the start.
 

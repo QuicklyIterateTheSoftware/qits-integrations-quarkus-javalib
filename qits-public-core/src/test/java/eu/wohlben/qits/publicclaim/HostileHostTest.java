@@ -97,9 +97,41 @@ class HostileHostTest {
                 () -> service.getAddress().getPort(), Duration.ofMillis(50), Duration.ofSeconds(1),
                 Duration.ofSeconds(2), Duration.ofMillis(50), Duration.ofMillis(400), null, guard));
     closing.add(c::stop);
+    client = c;
     c.start();
     PublicClaimClientTest.eventually("claimed", () -> fake.holder.get() != null);
     return fake.holder.get().yamux();
+  }
+
+  PublicClaimClient client;
+
+  /**
+   * Fifth review: each session has its own budget for streams not admitted yet, so an old task's
+   * session cannot starve the new one.
+   */
+  @Test
+  void everySessionHasItsOwnBudget() throws Exception {
+    claimed();
+    fake.goawayAndKeepGranting();
+    PublicClaimClientTest.eventually("a second session", () -> fake.claimed.size() == 2);
+    java.lang.reflect.Field sessions = PublicClaimClient.class.getDeclaredField("sessions");
+    sessions.setAccessible(true);
+    java.lang.reflect.Field budget = Yamux.class.getDeclaredField("budget");
+    budget.setAccessible(true);
+    List<Object> budgets = new ArrayList<>();
+    PublicClaimClientTest.eventually("two live sessions", () -> {
+      try {
+        return ((java.util.Set<?>) sessions.get(client)).size() == 2;
+      } catch (IllegalAccessException e) {
+        return false;
+      }
+    });
+    for (Object live : (java.util.Set<?>) sessions.get(client)) {
+      java.lang.reflect.Field y = live.getClass().getDeclaredField("yamux");
+      y.setAccessible(true);
+      budgets.add(budget.get(y.get(live)));
+    }
+    assertTrue(budgets.get(0) != budgets.get(1), "the two sessions share one budget");
   }
 
   /** Opens a stream, writes raw, and reads what comes back until the end or wait. */
@@ -320,7 +352,7 @@ class HostileHostTest {
 
   @Test
   void aChunkedBodyOverTheBoundNeverReachesTheService() throws Exception {
-    guard = new Guard(null, null, 0, 1024, null, null, null, 0, 0);
+    guard = new Guard(null, null, 0, 1024, null, null, null, 0);
     Yamux y = claimed();
     String chunk = "a".repeat(4096);
     String raw = "POST /svc/api/public/x HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n1000\r\n" + chunk + "\r\n0\r\n\r\n";
@@ -356,25 +388,24 @@ class HostileHostTest {
 
   @Test
   void anExtraHeaderPassesOnlyWhenNamed() throws Exception {
-    guard = new Guard(null, List.of("X-Captcha-Token"), 0, 0, null, null, null, 0, 0);
+    guard = new Guard(null, List.of("X-Captcha-Token"), 0, 0, null, null, null, 0);
     Yamux y = claimed();
     send(y, get("/svc/api/public/x", "X-Captcha-Token: abc\r\n", "X-Other: no\r\n"));
     assertEquals(List.of("abc"), seen.get(0).headers().get("x-captcha-token"));
     assertNull(seen.get(0).headers().get("x-other"));
     for (String bad : List.of("*", "X-*", "X_Token", "X-Qits-User", "x-forwarded-for", "Forwarded", "Host", "Connection", "")) {
-      assertThrows(IllegalArgumentException.class, () -> new Guard(null, List.of(bad), 0, 0, null, null, null, 0, 0), bad);
+      assertThrows(IllegalArgumentException.class, () -> new Guard(null, List.of(bad), 0, 0, null, null, null, 0), bad);
     }
   }
 
   @Test
   void noBoundCanBeTurnedOff() {
-    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, -1, 0, null, null, null, 0, 0));
-    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, 0, -1, null, null, null, 0, 0));
-    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, 0, 0, Duration.ofSeconds(-1), null, null, 0, 0));
-    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, 0, 0, null, Duration.ofSeconds(-1), null, 0, 0));
-    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, 0, 0, null, null, Duration.ofSeconds(-1), 0, 0));
-    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, 0, 0, null, null, null, -1, 0));
-    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, 0, 0, null, null, null, 0, -1));
+    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, -1, 0, null, null, null, 0));
+    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, 0, -1, null, null, null, 0));
+    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, 0, 0, Duration.ofSeconds(-1), null, null, 0));
+    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, 0, 0, null, Duration.ofSeconds(-1), null, 0));
+    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, 0, 0, null, null, Duration.ofSeconds(-1), 0));
+    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, 0, 0, null, null, null, -1));
     Guard d = Guard.defaults("h");
     assertEquals(Guard.DEFAULT_MAX_BODY_BYTES, d.maxBodyBytes());
     assertEquals(Guard.DEFAULT_MAX_STREAMS, d.maxStreams());
@@ -382,7 +413,7 @@ class HostileHostTest {
 
   @Test
   void slowHeadersAreCut() throws Exception {
-    guard = new Guard(null, null, 0, 0, Duration.ofMillis(200), null, null, 0, 0);
+    guard = new Guard(null, null, 0, 0, Duration.ofMillis(200), null, null, 0);
     Yamux y = claimed();
     long start = System.nanoTime();
     send(y, "GET /svc/api/public/x HTTP/1.1\r\nHost: x\r\n", Duration.ofSeconds(3));
@@ -392,7 +423,7 @@ class HostileHostTest {
 
   @Test
   void aStalledBodyIsCut() throws Exception {
-    guard = new Guard(null, null, 0, 0, null, Duration.ofMillis(200), null, 0, 0);
+    guard = new Guard(null, null, 0, 0, null, Duration.ofMillis(200), null, 0);
     Yamux y = claimed();
     long start = System.nanoTime();
     send(y, "POST /svc/api/public/x HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\nab", Duration.ofSeconds(3));
@@ -402,7 +433,7 @@ class HostileHostTest {
 
   @Test
   void anIdleStreamIsCut() throws Exception {
-    guard = new Guard(null, null, 0, 0, null, null, Duration.ofMillis(300), 0, 0);
+    guard = new Guard(null, null, 0, 0, null, null, Duration.ofMillis(300), 0);
     hold = new CountDownLatch(1); // the service never answers
     Yamux y = claimed();
     long start = System.nanoTime();
@@ -440,7 +471,7 @@ class HostileHostTest {
 
   @Test
   void concurrentStreamsAreCapped() throws Exception {
-    guard = new Guard(null, null, 0, 0, null, null, null, 2, 0);
+    guard = new Guard(null, null, 0, 0, null, null, null, 2);
     hold = new CountDownLatch(1);
     try (Recorded log = new Recorded()) {
       Yamux y = claimed();
@@ -455,32 +486,76 @@ class HostileHostTest {
       assertEquals("", send(y, get("/svc/api/public/x"), Duration.ofSeconds(1)));
       PublicClaimClientTest.eventually("a WARN", () -> log.lines.stream().anyMatch(l -> l.contains("refused streams")));
       String warn = log.lines.stream().filter(l -> l.contains("refused streams")).findFirst().orElseThrow();
-      assertTrue(warn.startsWith("WARN") && warn.contains("cap=concurrent") && warn.contains("active=2")
+      assertTrue(warn.startsWith("WARN") && warn.contains("active=2")
           && warn.contains("refused=1"), warn);
       hold.countDown();
     }
   }
 
+  /**
+   * Fifth review: there is no rate cap in the client. One shared by all users let one anonymous
+   * address that sends quick requests get everyone's streams refused; qits-public limits each
+   * address. Quick requests within the concurrency cap are all served.
+   */
   @Test
-  void streamsPerSecondAreCapped() throws Exception {
-    guard = new Guard(null, null, 0, 0, null, null, null, 0, 5);
-    try (Recorded log = new Recorded()) {
-      Yamux y = claimed();
-      int served = 0;
-      for (int i = 0; i < 20; i++) {
-        if (status(send(y, get("/svc/api/public/x"), Duration.ofSeconds(1))) == 200) {
-          served++;
+  void quickRequestsAreNeverRefused() throws Exception {
+    Yamux y = claimed();
+    java.util.concurrent.atomic.AtomicInteger served = new java.util.concurrent.atomic.AtomicInteger();
+    List<Thread> workers = new ArrayList<>();
+    for (int w = 0; w < 8; w++) {
+      workers.add(Thread.ofVirtual().start(() -> {
+        for (int i = 0; i < 50; i++) {
+          try {
+            if (status(send(y, get("/svc/api/public/x"), Duration.ofSeconds(2))) == 200) {
+              served.incrementAndGet();
+            }
+          } catch (IOException ignored) {
+            // counted as not served
+          }
         }
-      }
-      assertTrue(served <= 8, served + " of 20 served at 5 per second");
-      assertTrue(log.lines.stream().anyMatch(l -> l.contains("cap=rate")), log.lines.toString());
+      }));
     }
+    for (Thread w : workers) {
+      w.join();
+    }
+    assertEquals(400, served.get());
+  }
+
+  /** Fifth review: a stream over the cap waits briefly for a slot before it is refused. */
+  @Test
+  void aStreamOverTheCapWaitsBrieflyForASlot() throws Exception {
+    guard = new Guard(null, null, 0, 0, null, null, null, 1);
+    hold = new CountDownLatch(1);
+    Yamux y = claimed();
+    Yamux.Stream first = y.open();
+    byte[] b = get("/svc/api/public/x").getBytes(StandardCharsets.US_ASCII);
+    first.write(b, 0, b.length);
+    PublicClaimClientTest.eventually("the first in the service", () -> seen.size() == 1);
+    Thread.ofVirtual().start(() -> {
+      try {
+        Thread.sleep(200);
+      } catch (InterruptedException ignored) {
+        // released anyway
+      }
+      hold.countDown();
+    });
+    assertEquals(200, status(send(y, get("/svc/api/public/x"), Duration.ofSeconds(3))));
+  }
+
+  /** Fifth review: every C0 control but HTAB, and DEL, in a header value answers 400. */
+  @Test
+  void controlBytesInAHeaderValueAreRefused() throws Exception {
+    Yamux y = claimed();
+    for (char c : new char[] {0x01, 0x08, 0x0b, 0x0c, 0x1b, 0x1f, 0x7f}) {
+      assertEquals(400, status(send(y, get("/svc/api/public/x", "Accept: a" + c + "b\r\n"))), "byte " + (int) c);
+    }
+    assertEquals(200, status(send(y, get("/svc/api/public/x", "Accept: a\tb\r\n"))));
   }
 
   /** qits-3523 review: a chunk size is hex digits only, and no size slips past the body bound. */
   @Test
   void aChunkSizeThatIsNotPlainHexIsRefused() throws Exception {
-    guard = new Guard(null, null, 0, 1024, null, null, null, 0, 0);
+    guard = new Guard(null, null, 0, 1024, null, null, null, 0);
     Yamux y = claimed();
     for (String size : List.of("-1", "+5", "7fffffffffffffff", " 5", "5 ", "", "10000000000000000", "0x5")) {
       String raw = "POST /svc/api/public/x HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
@@ -500,7 +575,7 @@ class HostileHostTest {
   /** A goaway that makes the client dial again gives the host no second stream cap. */
   @Test
   void theStreamCapIsSharedByEverySession() throws Exception {
-    guard = new Guard(null, null, 0, 0, null, null, null, 2, 0);
+    guard = new Guard(null, null, 0, 0, null, null, null, 2);
     hold = new CountDownLatch(1);
     Yamux first = claimed();
     fake.goawayAndKeepGranting();

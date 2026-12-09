@@ -127,8 +127,7 @@ public final class PublicClaimClient {
       } else if (guard.publicHost() == null || guard.publicHost().isBlank()) {
         guard =
             new Guard(serverName, guard.extraHeaders(), guard.maxHeaderBytes(), guard.maxBodyBytes(),
-                guard.headerTimeout(), guard.bodyTimeout(), guard.idleTimeout(), guard.maxStreams(),
-                guard.streamsPerSecond());
+                guard.headerTimeout(), guard.bodyTimeout(), guard.idleTimeout(), guard.maxStreams());
       }
     }
 
@@ -146,8 +145,6 @@ public final class PublicClaimClient {
    * again does not get a fresh cap per session.
    */
   private final StreamGate gate;
-  /** Bytes not yet read on streams not admitted yet, shared by every session. */
-  private final Yamux.Budget budget;
   /** Warnings about what qits-public wrote: at most one a second. */
   private final HostWarnings hostWarnings = new HostWarnings();
 
@@ -160,9 +157,7 @@ public final class PublicClaimClient {
 
   public PublicClaimClient(Options options) {
     this.options = options;
-    this.gate = new StreamGate(options.guard().maxStreams(), options.guard().streamsPerSecond());
-    // Streams not admitted yet share this; served and control streams keep their own window.
-    this.budget = new Yamux.Budget(Yamux.DEFAULT_BUDGET);
+    this.gate = new StreamGate(options.guard().maxStreams());
     try {
       TrustManager trust = options.trustManager();
       if (trust == null) {
@@ -198,8 +193,19 @@ public final class PublicClaimClient {
       pause.notifyAll();
     }
     List<Live> live = List.copyOf(sessions);
+    // A session whose host stopped reading cannot hold stop(): the releases are sent on their own
+    // threads, waited for at most the release grace.
+    List<Thread> releases = new java.util.ArrayList<>();
     for (Live l : live) {
-      l.release();
+      releases.add(Thread.ofVirtual().start(l::release));
+    }
+    long releasedBy = System.nanoTime() + options.releaseGrace().toNanos();
+    for (Thread r : releases) {
+      try {
+        r.join(Duration.ofNanos(Math.max(1, releasedBy - System.nanoTime())));
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
     }
     sleep(options.releaseGrace());
     long until = System.nanoTime() + options.drainTimeout().toNanos();
@@ -283,7 +289,7 @@ public final class PublicClaimClient {
     try {
       live.yamux =
           new Yamux(
-              socket.getInputStream(), socket.getOutputStream(), socket, true, y -> live.ended(), budget);
+              socket.getInputStream(), socket.getOutputStream(), socket, true, y -> live.ended());
       live.control = live.yamux.open();
       sessions.add(live);
       capSessions(live);
@@ -327,6 +333,9 @@ public final class PublicClaimClient {
         }
         switch (String.valueOf(m.op())) {
           case Message.CLAIMED -> {
+            if (live.claimed) {
+              continue; // one grant per session; qits-public repeating it changes nothing
+            }
             live.claimed = true;
             timer.interrupt();
             claims.incrementAndGet();
@@ -389,7 +398,7 @@ public final class PublicClaimClient {
     try {
       String line;
       while ((line = lines.readLine()) != null) {
-        LOG.debugf("a control line after goaway: %s", line);
+        LOG.debugf("a control line after goaway: %s", HostWarnings.clean(line));
       }
     } catch (IOException ignored) {
       // the session ended

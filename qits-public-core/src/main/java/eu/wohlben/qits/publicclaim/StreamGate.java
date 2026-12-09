@@ -1,55 +1,60 @@
 package eu.wohlben.qits.publicclaim;
 
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import org.jboss.logging.Logger;
 
 /**
- * Caps the streams of one session (qits-3523): at most {@code max} at a time, and a bucket of
- * {@code perSecond} opens refilled continuously. A refused stream is reset at once; refusals are
- * logged as WARN at most once a second, with counts.
+ * Caps the streams being served, over every session of a client (qits-3523): at most {@code max}
+ * at a time. A new stream over the cap waits up to {@link #QUEUE_WAIT_MILLIS} for a slot, then is
+ * refused (reset) alone. There is no rate cap: one shared by all users would let one anonymous
+ * client get everyone's streams refused; qits-public limits each address. Refusals are logged as
+ * WARN at most once a second, with counts.
  */
 final class StreamGate {
 
   private static final Logger LOG = Logger.getLogger(PublicClaimClient.class);
 
+  /** How long a new stream waits for a slot before it is refused. */
+  static final long QUEUE_WAIT_MILLIS = 500;
+
   private final int max;
-  private final double perSecond;
-  private int active;
-  private double tokens;
-  private long last = System.nanoTime();
+  private final Semaphore slots;
   private int refused;
   private long lastWarn;
 
-  StreamGate(int max, int perSecond) {
+  StreamGate(int max) {
     this.max = max;
-    this.perSecond = perSecond;
-    this.tokens = perSecond;
+    this.slots = new Semaphore(max);
     this.lastWarn = System.nanoTime() - 2_000_000_000L;
   }
 
-  /** Takes a slot for a new stream, or refuses it. */
-  synchronized boolean admit() {
-    long now = System.nanoTime();
-    tokens = Math.min(perSecond, tokens + (now - last) / 1e9 * perSecond);
-    last = now;
-    String why = active >= max ? "concurrent" : tokens < 1 ? "rate" : null;
-    if (why == null) {
-      tokens--;
-      active++;
-      return true;
+  /** Takes a slot for a new stream, waiting briefly, or refuses it. */
+  boolean admit() {
+    try {
+      if (slots.tryAcquire(QUEUE_WAIT_MILLIS, TimeUnit.MILLISECONDS)) {
+        return true;
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
     }
-    refused++;
-    if (now - lastWarn >= 1_000_000_000L) {
-      LOG.warnf(
-          "refused streams from qits-public over the cap: cap=%s refused=%d active=%d maxStreams=%d"
-              + " streamsPerSecond=%d",
-          why, refused, active, max, (int) perSecond);
-      refused = 0;
-      lastWarn = now;
-    }
+    refusedOne();
     return false;
   }
 
-  synchronized void done() {
-    active--;
+  private synchronized void refusedOne() {
+    refused++;
+    long now = System.nanoTime();
+    if (now - lastWarn >= 1_000_000_000L) {
+      LOG.warnf(
+          "refused streams from qits-public over the cap: refused=%d active=%d maxStreams=%d",
+          refused, max - slots.availablePermits(), max);
+      refused = 0;
+      lastWarn = now;
+    }
+  }
+
+  void done() {
+    slots.release();
   }
 }

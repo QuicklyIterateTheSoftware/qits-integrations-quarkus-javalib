@@ -17,8 +17,7 @@ import java.util.regex.Pattern;
  * @param headerTimeout the wait for the request line and headers
  * @param bodyTimeout the wait for the body, after the headers
  * @param idleTimeout a stream on which no byte moved either way for this long is cut
- * @param maxStreams streams one session serves at a time
- * @param streamsPerSecond streams one session opens per second
+ * @param maxStreams streams served at a time, over every session
  */
 public record Guard(
     String publicHost,
@@ -28,8 +27,7 @@ public record Guard(
     Duration headerTimeout,
     Duration bodyTimeout,
     Duration idleTimeout,
-    int maxStreams,
-    int streamsPerSecond) {
+    int maxStreams) {
 
   public static final int DEFAULT_MAX_HEADER_BYTES = 16 * 1024;
   public static final long DEFAULT_MAX_BODY_BYTES = 10L * 1024 * 1024;
@@ -37,7 +35,6 @@ public record Guard(
   public static final Duration DEFAULT_BODY_TIMEOUT = Duration.ofSeconds(60);
   public static final Duration DEFAULT_IDLE_TIMEOUT = Duration.ofSeconds(60);
   public static final int DEFAULT_MAX_STREAMS = 64;
-  public static final int DEFAULT_STREAMS_PER_SECOND = 100;
 
   /** The claimed prefix the request matched; set by the client on every public request. */
   public static final String PREFIX_HEADER = "X-Qits-Public-Prefix";
@@ -95,12 +92,11 @@ public record Guard(
     bodyTimeout = duration("body-timeout", bodyTimeout, DEFAULT_BODY_TIMEOUT);
     idleTimeout = duration("idle-timeout", idleTimeout, DEFAULT_IDLE_TIMEOUT);
     maxStreams = positive("max-streams", maxStreams, DEFAULT_MAX_STREAMS);
-    streamsPerSecond = positive("streams-per-second", streamsPerSecond, DEFAULT_STREAMS_PER_SECOND);
   }
 
   /** Every bound at its default. */
   public static Guard defaults(String publicHost) {
-    return new Guard(publicHost, null, 0, 0, null, null, null, 0, 0);
+    return new Guard(publicHost, null, 0, 0, null, null, null, 0);
   }
 
   private static int positive(String name, int v, int def) {

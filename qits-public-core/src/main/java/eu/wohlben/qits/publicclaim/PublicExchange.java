@@ -345,7 +345,8 @@ final class PublicExchange {
       String value = line.substring(colon + 1).strip();
       for (int i = 0; i < value.length(); i++) {
         char c = value.charAt(i);
-        if (c == 0 || c == '\r' || c == '\n') {
+        if ((c < 0x20 && c != '\t') || c == 0x7f) {
+          // Every C0 control but HTAB, and DEL (RFC 9110 field-value).
           throw new Refused(400, "400 bad header value");
         }
       }

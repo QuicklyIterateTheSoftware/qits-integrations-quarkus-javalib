@@ -61,7 +61,7 @@ public final class Yamux implements Closeable {
    * yet, over all streams that share it: a data frame that would pass it resets its own stream,
    * never the session. An admitted stream (served, see {@link Stream#admit()}) and a stream this
    * side opened (the control stream) are outside it: the window gives each its own allowance, which
-   * no other stream can use. The claim client shares one budget across its sessions.
+   * no other stream can use. Each session has its own, so an old session cannot starve a new one.
    */
   static final long DEFAULT_BUDGET = 16L * WINDOW;
 
@@ -120,7 +120,9 @@ public final class Yamux implements Closeable {
   private final LinkedBlockingQueue<Stream> accepts = new LinkedBlockingQueue<>();
   /** Bytes received and not yet read, of this session and any it shares the budget with. */
   private final Budget budget;
-  private final Object writeLock = new Object();
+  /** One writer at a time; a wait for it is bounded by the write timeout. */
+  private final java.util.concurrent.locks.ReentrantLock writeLock =
+      new java.util.concurrent.locks.ReentrantLock();
   private final Object idLock = new Object();
   private int nextId;
   private volatile boolean closed;
@@ -312,6 +314,14 @@ public final class Yamux implements Closeable {
     }
     accepts.offer(END);
     try {
+      if (transport instanceof java.net.Socket socket
+          && writeLock.isLocked()
+          && !writeLock.isHeldByCurrentThread()) {
+        // A writer may be stuck on a peer that does not read. SSLSocket's close_notify waits for
+        // the write lock at most SO_LINGER seconds: 0 closes at once (a TCP reset). Without a
+        // writer the close is the usual one, so no answer already sent is cut.
+        socket.setSoLinger(true, 0);
+      }
       transport.close();
     } catch (IOException ignored) {
       // closing anyway
@@ -324,7 +334,8 @@ public final class Yamux implements Closeable {
     }
     ByteBuffer header = ByteBuffer.allocate(HEADER);
     header.put((byte) 0).put(type).putShort((short) flags).putInt(id).putInt(length);
-    synchronized (writeLock) {
+    lockForWriting();
+    try {
       if (closed) {
         throw new IOException("the session is closed", cause);
       }
@@ -341,6 +352,32 @@ public final class Yamux implements Closeable {
       } finally {
         writingSince = 0;
       }
+    } finally {
+      writeLock.unlock();
+    }
+  }
+
+  /**
+   * Takes the write lock, waiting at most the write timeout, in short slices so a session that
+   * ends wakes every waiter. A wait past the timeout means a writer stuck on a peer that does not
+   * read: the session ends.
+   */
+  private void lockForWriting() throws IOException {
+    long until = System.nanoTime() + writeTimeoutNanos;
+    try {
+      while (!writeLock.tryLock(50, TimeUnit.MILLISECONDS)) {
+        if (closed) {
+          throw new IOException("the session is closed", cause);
+        }
+        if (System.nanoTime() > until) {
+          IOException e = new IOException("waited longer than the write timeout to write");
+          end(e);
+          throw e;
+        }
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new java.io.InterruptedIOException("interrupted waiting to write");
     }
   }
 
