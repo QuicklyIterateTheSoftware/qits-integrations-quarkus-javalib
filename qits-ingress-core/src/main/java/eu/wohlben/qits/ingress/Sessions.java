@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import org.jboss.logging.Logger;
@@ -69,28 +70,74 @@ public class Sessions {
             });
   }
 
-  /** The session cookie's value on this request, or null. */
+  /**
+   * The session cookie's value on this request, or null. Read from every raw {@code Cookie} line by
+   * {@link #cookieValue(List, String)}, the one reader of the session cookie.
+   */
   public String cookie(HttpServerRequest request) {
-    return cookieValue(request.getHeader("Cookie"), config.sessions().cookieName());
+    return cookieValue(request.headers().getAll("Cookie"), config.sessions().cookieName());
   }
 
-  /** One cookie's value out of a {@code Cookie} header, unquoted; null when absent or empty. */
+  /** {@link #cookieValue(List, String)} for one {@code Cookie} line. */
   static String cookieValue(String header, String name) {
-    if (header == null || name == null) {
+    return cookieValue(header == null ? List.of() : List.of(header), name);
+  }
+
+  /**
+   * The one reader of the session cookie (tenth review). When the name appears more than once, in
+   * any spelling a lenient reader would also take for it (after a {@code ,}, after whitespace, in
+   * another case, in a second {@code Cookie} line), the request carries no session: a host under
+   * the domain can plant a second cookie with a longer {@code Path}, which browsers send first. A
+   * single clean pair {@code name=value} (value optionally quoted, cookie-octets only) is the
+   * session; anything else is none.
+   */
+  static String cookieValue(List<String> lines, String name) {
+    if (lines == null || name == null || name.isEmpty()) {
       return null;
     }
-    for (String pair : header.split(";")) {
-      int equals = pair.indexOf('=');
-      if (equals <= 0 || !pair.substring(0, equals).strip().equals(name)) {
+    String lower = name.toLowerCase(Locale.ROOT);
+    int seen = 0;
+    String value = null;
+    for (String line : lines) {
+      if (line == null) {
         continue;
       }
-      String value = pair.substring(equals + 1).strip();
-      if (value.length() > 1 && value.startsWith("\"") && value.endsWith("\"")) {
-        value = value.substring(1, value.length() - 1);
+      String l = line.toLowerCase(Locale.ROOT);
+      for (int at = l.indexOf(lower); at >= 0; at = l.indexOf(lower, at + lower.length())) {
+        if (at > 0 && " \t;,\"".indexOf(l.charAt(at - 1)) < 0) {
+          continue;
+        }
+        int k = at + lower.length();
+        while (k < l.length() && (l.charAt(k) == ' ' || l.charAt(k) == '\t')) {
+          k++;
+        }
+        if (k < l.length() && l.charAt(k) == '=') {
+          seen++;
+        }
       }
-      return value.isEmpty() ? null : value;
+      for (String pair : line.split(";", -1)) {
+        String p = pair.startsWith(" ") ? pair.substring(1) : pair;
+        if (p.startsWith(name + "=")) {
+          value = p.substring(name.length() + 1);
+        }
+      }
     }
-    return null;
+    if (seen != 1 || value == null) {
+      return null;
+    }
+    if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+      value = value.substring(1, value.length() - 1);
+    }
+    if (value.isEmpty()) {
+      return null;
+    }
+    for (int i = 0; i < value.length(); i++) {
+      char c = value.charAt(i);
+      if (c <= 0x20 || c >= 0x7f || c == '"' || c == ',' || c == ';' || c == '\\') {
+        return null;
+      }
+    }
+    return value;
   }
 
   /**

@@ -23,8 +23,43 @@ class SessionRulesTest {
     assertEquals("abc", Sessions.cookieValue("qits-session=\"abc\"", "qits-session"));
     assertNull(Sessions.cookieValue("theme=dark", "qits-session"));
     assertNull(Sessions.cookieValue("qits-session=", "qits-session"));
-    assertNull(Sessions.cookieValue(null, "qits-session"));
+    assertNull(Sessions.cookieValue((String) null, "qits-session"));
     assertNull(Sessions.cookieValue("QITS-SESSION=abc", "qits-session"), "names are case-sensitive");
+  }
+
+  /**
+   * Tenth review: one strict reader. The name more than once, in any spelling a lenient reader
+   * accepts, means no session: Chrome sends a longer-Path cookie first, so "first wins" lets a
+   * cookie planted for the domain win.
+   */
+  @Test
+  void theSessionCookieIsReadStrictly() {
+    String n = "qits-session";
+    assertEquals("V", Sessions.cookieValue(List.of("qits-session=V"), n));
+    assertEquals("V", Sessions.cookieValue(List.of("x=1; qits-session=V; tz=CET"), n));
+    assertEquals("V", Sessions.cookieValue(List.of("qits-session=\"V\""), n));
+    for (List<String> lines :
+        List.of(
+            // The reviewer's headers.
+            List.of("qits-session=V; ,qits-session=A"),
+            List.of("qits-session=V; x=1,qits-session=A"),
+            List.of("qits-session=V, qits-session=A"),
+            List.of("qits-session=A; qits-session=V"),
+            // Other spellings and places.
+            List.of("qits-session=V; QITS-SESSION=A"),
+            List.of("qits-session=V;qits-session=A"),
+            List.of("qits-session=V; qits-session =A"),
+            List.of("qits-session=V", "qits-session=A"),
+            List.of("qits-session=V; \"qits-session=A\""),
+            List.of("QITS-SESSION=V"),
+            List.of(" ,qits-session=V"),
+            List.of("qits-session=V,x"),
+            List.of("qits-session=V x"),
+            List.of("qits-session="),
+            List.of("my-qits-session=V"),
+            List.<String>of())) {
+      assertNull(Sessions.cookieValue(lines, n), lines.toString());
+    }
   }
 
   @Test

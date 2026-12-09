@@ -2127,7 +2127,10 @@ The gate can also be turned on without TLS, with `qits.ingress.auth.enabled=true
 ## The session gate
 
 On `qits.ingress.session-paths` a request without a credential passes when its `qits-session`
-cookie is live at idp. The session opens the page only; it writes no identity. A browser without a
+cookie is live at idp. The cookie (the configured name) is read from the raw `Cookie` lines by one
+strict reader: when the name appears more than once, in any spelling a lenient reader also accepts
+(after `,` or whitespace, another case, a second `Cookie` line), the request has no session,
+because a host under the domain can plant a second cookie that browsers send first. The session opens the page only; it writes no identity. A browser without a
 session is sent to idp's login page (navigation) or gets a 401 that names it (fetch). A WebSocket
 upgrade, or any method but GET, HEAD and OPTIONS, that relies on the cookie alone also needs its
 `Origin` (or else its `Referer`) to be a private https page of the platform, or it gets 403.
