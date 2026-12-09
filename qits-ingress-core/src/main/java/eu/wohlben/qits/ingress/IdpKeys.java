@@ -1,6 +1,8 @@
 package eu.wohlben.qits.ingress;
 
+import io.vertx.core.Context;
 import io.vertx.core.Future;
+import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientRequest;
@@ -31,7 +33,8 @@ import org.jboss.logging.Logger;
  * <p>The key set's address is the {@code jwks_uri} of idp's discovery document, moved onto the
  * dial origin, as every quarkus-oidc tenant on the estate reads it. An unknown {@code kid} triggers
  * a refetch at most once per {@link IngressConfig.Idp#jwksRefreshCooldown()}, so made-up kids
- * cannot hammer idp. Concurrent misses share one fetch.
+ * cannot hammer idp. Concurrent misses share one fetch, but never its callbacks: each caller gets
+ * the result on its own Vert.x context (qits-3602).
  */
 @ApplicationScoped
 public class IdpKeys {
@@ -75,7 +78,7 @@ public class IdpKeys {
     if (known != null) {
       return Future.succeededFuture(known);
     }
-    return refresh()
+    return onCallersContext(refresh())
         .compose(
             fetched -> {
               RSAPublicKey key = fetched.get(kid);
@@ -83,6 +86,29 @@ public class IdpKeys {
                   ? Future.succeededFuture(key)
                   : Future.failedFuture(new UnknownKey(kid));
             });
+  }
+
+  /**
+   * {@code shared}, completed on the caller's own Vert.x context. A Vert.x future runs its callbacks
+   * on the context it was created on, so a fetch shared by concurrent requests would continue every
+   * one of them on the first request's duplicated context, and with it in that request's CDI request
+   * scope and Hibernate session (qits-3602). Off a Vert.x context it is {@code shared} itself.
+   */
+  static <T> Future<T> onCallersContext(Future<T> shared) {
+    Context caller = Vertx.currentContext();
+    if (caller == null) {
+      return shared;
+    }
+    Promise<T> own = Promise.promise();
+    shared.onComplete(
+        result -> {
+          if (Vertx.currentContext() == caller) {
+            own.handle(result);
+          } else {
+            caller.runOnContext(ignored -> own.handle(result));
+          }
+        });
+    return own.future();
   }
 
   private synchronized Future<Map<String, RSAPublicKey>> refresh() {

@@ -31,7 +31,7 @@ import org.jboss.logging.Logger;
  *   <li>it carries none, its path is one of {@code qits.ingress.session-paths}, and its {@code
  *       qits-session} cookie is live at idp. A WebSocket upgrade or a write (any method but GET,
  *       HEAD, OPTIONS) that relies on the cookie also needs its page ({@code Origin}, else {@code
- *       Referer}) under the domain, or it gets 403.
+ *       Referer}) a private platform page ({@link PlatformHosts}), or it gets 403.
  * </ol>
  *
  * <p>Anonymous paths match exactly, or by a declared {@code /prefix/*} on a segment boundary, and
@@ -230,7 +230,7 @@ public class IngressFilter {
                   + " domain.\n");
       return;
     }
-    Future<Sessions.Session> introspected = sessions.introspect(cookie);
+    Future<Sessions.Session> introspected = onOwnContext(sessions.introspect(cookie));
     introspected
         .onSuccess(
             session -> {
@@ -252,7 +252,7 @@ public class IngressFilter {
     // Read BEFORE the check, which rewrites an accepted Basic or opaque token into the Bearer JWT
     // it stood for: only a JWT the caller itself presented can make it a service bearer.
     String presented = request.getHeader(HttpHeaders.AUTHORIZATION);
-    Future<String> checked = credentials.check(request);
+    Future<String> checked = onOwnContext(credentials.check(request));
     checked
         .onSuccess(
             rejection -> {
@@ -277,9 +277,19 @@ public class IngressFilter {
   }
 
   /**
+   * {@code answer}, completed on this request's own Vert.x context, so whatever continues the
+   * request (the service's handlers, its request scope) runs there and nowhere else, whichever
+   * context the answer was settled on (qits-3602). An answer already settled on this context, as on
+   * every warm path, continues at once, as before.
+   */
+  private static <T> Future<T> onOwnContext(Future<T> answer) {
+    return IdpKeys.onCallersContext(answer);
+  }
+
+  /**
    * Whether a request that relies on its session cookie alone may act on it. A safe read (GET,
    * HEAD, OPTIONS) may. A WebSocket upgrade or any other method may only when its page, the
-   * {@code Origin} or else the {@code Referer}'s origin, is under the domain by the CORS rule.
+   * {@code Origin} or else the {@code Referer}'s origin, is a private platform page by the CORS rule.
    * Loopback pages never count: a cookie is the browser's, not the page's (cross-site request
    * forgery and WebSocket hijacking).
    */

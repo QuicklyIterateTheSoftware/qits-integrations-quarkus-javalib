@@ -191,7 +191,11 @@ final class FakePublic implements AutoCloseable {
             .getBytes(StandardCharsets.US_ASCII);
     s.write(req, 0, req.length);
     String all = new String(s.input().readAllBytes(), StandardCharsets.UTF_8);
-    s.close();
+    try {
+      s.close();
+    } catch (IOException ignored) {
+      // the answer is whole; a session that ended after it has nobody left to tell
+    }
     int body = all.indexOf("\r\n\r\n");
     return all.substring(0, all.indexOf("\r\n")) + (body >= 0 ? " " + all.substring(body + 4) : "");
   }

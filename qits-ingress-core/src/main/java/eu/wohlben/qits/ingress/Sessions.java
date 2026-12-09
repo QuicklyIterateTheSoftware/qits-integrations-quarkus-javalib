@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import org.jboss.logging.Logger;
@@ -52,9 +53,6 @@ public class Sessions {
 
   static final String FETCH_MODE = "Sec-Fetch-Mode";
 
-  /** How many labels a browser return host may have left of the domain. */
-  static final int RETURN_HOST_LABELS = 3;
-
   @Inject IngressConfig config;
 
   @Inject Idp idp;
@@ -81,28 +79,74 @@ public class Sessions {
             });
   }
 
-  /** The session cookie's value on this request, or null. */
+  /**
+   * The session cookie's value on this request, or null. Read from every raw {@code Cookie} line by
+   * {@link #cookieValue(List, String)}, the one reader of the session cookie.
+   */
   public String cookie(HttpServerRequest request) {
-    return cookieValue(request.getHeader("Cookie"), config.sessions().cookieName());
+    return cookieValue(request.headers().getAll("Cookie"), config.sessions().cookieName());
   }
 
-  /** One cookie's value out of a {@code Cookie} header, unquoted; null when absent or empty. */
+  /** {@link #cookieValue(List, String)} for one {@code Cookie} line. */
   static String cookieValue(String header, String name) {
-    if (header == null || name == null) {
+    return cookieValue(header == null ? List.of() : List.of(header), name);
+  }
+
+  /**
+   * The one reader of the session cookie (tenth review). When the name appears more than once, in
+   * any spelling a lenient reader would also take for it (after a {@code ,}, after whitespace, in
+   * another case, in a second {@code Cookie} line), the request carries no session: a host under
+   * the domain can plant a second cookie with a longer {@code Path}, which browsers send first. A
+   * single clean pair {@code name=value} (value optionally quoted, cookie-octets only) is the
+   * session; anything else is none.
+   */
+  static String cookieValue(List<String> lines, String name) {
+    if (lines == null || name == null || name.isEmpty()) {
       return null;
     }
-    for (String pair : header.split(";")) {
-      int equals = pair.indexOf('=');
-      if (equals <= 0 || !pair.substring(0, equals).strip().equals(name)) {
+    String lower = name.toLowerCase(Locale.ROOT);
+    int seen = 0;
+    String value = null;
+    for (String line : lines) {
+      if (line == null) {
         continue;
       }
-      String value = pair.substring(equals + 1).strip();
-      if (value.length() > 1 && value.startsWith("\"") && value.endsWith("\"")) {
-        value = value.substring(1, value.length() - 1);
+      String l = line.toLowerCase(Locale.ROOT);
+      for (int at = l.indexOf(lower); at >= 0; at = l.indexOf(lower, at + lower.length())) {
+        if (at > 0 && " \t;,\"".indexOf(l.charAt(at - 1)) < 0) {
+          continue;
+        }
+        int k = at + lower.length();
+        while (k < l.length() && (l.charAt(k) == ' ' || l.charAt(k) == '\t')) {
+          k++;
+        }
+        if (k < l.length() && l.charAt(k) == '=') {
+          seen++;
+        }
       }
-      return value.isEmpty() ? null : value;
+      for (String pair : line.split(";", -1)) {
+        String p = pair.startsWith(" ") ? pair.substring(1) : pair;
+        if (p.startsWith(name + "=")) {
+          value = p.substring(name.length() + 1);
+        }
+      }
     }
-    return null;
+    if (seen != 1 || value == null) {
+      return null;
+    }
+    if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+      value = value.substring(1, value.length() - 1);
+    }
+    if (value.isEmpty()) {
+      return null;
+    }
+    for (int i = 0; i < value.length(); i++) {
+      char c = value.charAt(i);
+      if (c <= 0x20 || c >= 0x7f || c == '"' || c == ',' || c == ';' || c == '\\') {
+        return null;
+      }
+    }
+    return value;
   }
 
   /**
@@ -197,13 +241,15 @@ public class Sessions {
 
   /**
    * {@code <login origin><login path>?return_host=…&return_path=…}. The return host is the
-   * requested authority when it is a browser host under the domain, else the platform door {@code
-   * qits.<domain>}: an open-redirect guard.
+   * requested authority when it is a private application host ({@link
+   * PlatformHosts#isPrivatePage}: {@code qits.<domain>} or {@code <app>.qits.<domain>}, no port),
+   * else the platform door {@code qits.<domain>}. Not the apex, {@code node.<domain>} or anything
+   * else under the domain: those resolve to the public address, where qits-public answers.
    */
   static String loginLocation(
       String loginOrigin, String loginPath, String domain, String requestedAuthority, String uri) {
     String host = authority(requestedAuthority);
-    if (host == null || !underDomain(bare(host), domain, RETURN_HOST_LABELS)) {
+    if (host == null || host.indexOf(':') >= 0 || !PlatformHosts.isPrivatePage(host, domain)) {
       host = "qits." + domain;
     }
     return loginOrigin
@@ -221,35 +267,10 @@ public class Sessions {
   }
 
   /**
-   * Whether {@code host} is the domain itself, or a name under it with at most {@code maxLabels}
-   * labels to its left.
-   */
-  static boolean underDomain(String host, String domain, int maxLabels) {
-    if (host == null || domain == null || domain.isEmpty()) {
-      return false;
-    }
-    if (host.equals(domain)) {
-      return true;
-    }
-    if (!host.endsWith("." + domain)) {
-      return false;
-    }
-    String leading = host.substring(0, host.length() - domain.length() - 1);
-    if (leading.isEmpty()) {
-      return false;
-    }
-    int labels = 1;
-    for (int i = 0; i < leading.length(); i++) {
-      if (leading.charAt(i) == '.') {
-        labels++;
-      }
-    }
-    return labels <= maxLabels;
-  }
-
-  /**
-   * Whether a page at {@code origin} is under the domain, at any depth, over https: the pages
-   * that may send credentials (CORS) and offer the WebSocket bearer subprotocol.
+   * Whether a page at {@code origin} is a private page of the platform ({@link
+   * PlatformHosts#isPrivatePage}), over https: the pages that may send credentials (CORS), act on
+   * the session cookie and offer the WebSocket bearer subprotocol. qits-public's host, {@code
+   * null}, deeper names and other projects' hosts never are (qits-3523).
    */
   static boolean admitsOrigin(String origin, String domain) {
     if (origin == null || domain == null || domain.isEmpty()) {
@@ -259,8 +280,14 @@ public class Sessions {
     if (!origin.regionMatches(true, 0, scheme, 0, scheme.length())) {
       return false;
     }
-    String host = authority(origin.substring(scheme.length()));
-    return host != null && underDomain(bare(host), domain, Integer.MAX_VALUE);
+    String rest = origin.substring(scheme.length());
+    // No port, not even :443 or an empty one: one page has one spelling, as in the Go library
+    // (eighth review).
+    if (rest.indexOf(':') >= 0) {
+      return false;
+    }
+    String host = authority(rest);
+    return host != null && PlatformHosts.isPrivatePage(host, domain);
   }
 
   /**

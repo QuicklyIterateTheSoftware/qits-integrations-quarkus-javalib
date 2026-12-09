@@ -41,6 +41,13 @@ public record PublicClaimSettings(
   public static final String RELEASE_GRACE = PREFIX + "release-grace";
   public static final String DRAIN_TIMEOUT = PREFIX + "drain-timeout";
   public static final String PUBLIC_HOST = PREFIX + "public-host";
+
+  /**
+   * qits-public's label; its host is {@code public.qits.<domain>}. qits-ingress-core's {@code
+   * PlatformHosts.PUBLIC_LABEL}, which refuses that host as a platform page; this module does not
+   * depend on that one, so {@code PublicLabelTest} reads it from its source.
+   */
+  static final String PUBLIC_LABEL = "public";
   public static final String EXTRA_HEADERS = PREFIX + "extra-headers";
   public static final String MAX_HEADER_BYTES = PREFIX + "max-header-bytes";
   public static final String MAX_BODY_BYTES = PREFIX + "max-body-bytes";
@@ -96,7 +103,7 @@ public record PublicClaimSettings(
     }
     String address =
         get(config, ADDRESS)
-            .or(() -> get(config, "QITS_DOMAIN").map(d -> "public.qits." + d + ":443"))
+            .or(() -> get(config, "QITS_DOMAIN").map(d -> PUBLIC_LABEL + ".qits." + d + ":443"))
             .orElse("");
     if (address.isBlank()) {
       return refuse(file + " claims paths, but neither " + ADDRESS + " nor QITS_DOMAIN is set", file);

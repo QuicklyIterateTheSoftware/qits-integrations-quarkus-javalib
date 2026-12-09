@@ -1806,6 +1806,15 @@ workload.current()     // Optional<Current>: certificate, chain, serial, princip
 | `qits.workload-certificate.retry` | `30S` | The first pause after a failure; it doubles per failure in a row. |
 | `qits.workload-certificate.retry-max` | `10M` | The longest pause after a failure. |
 
+The defaults come from the config source `TrustDefaults` (registered in
+`META-INF/services/io.smallrye.config.ConfigSourceFactory`), at ordinal `Integer.MIN_VALUE + 1000`,
+the same place as qits-ingress-core's `DirectIngress`: above Quarkus' and the config mappings'
+defaults, below every other source. **Any key the service sets wins, in either build**: a line in
+`application.properties` (250 on the JVM; in a native image Quarkus records the file into "Runtime
+Values" at ordinal 0), an environment variable, a system property or a source of its own. Up to
+2026.1208.172458 the defaults shipped in `META-INF/microprofile-config.properties` at ordinal 100, so
+in a native image they beat the service's own `application.properties` (qits-3457).
+
 ## Native
 
 - **Everything is created at runtime.** The HttpClient, the executor and its thread are created in
@@ -1909,7 +1918,7 @@ service's own oidc tenant still validates the `Authorization: Bearer <JWT>` the 
 | --- | --- | --- |
 | TLS | Port 443 from the TLS configuration `qits-wildcard`. The files are read again once a minute (`qits.ingress.tls.reload-period`); a changed pair is swapped in place, and open connections keep the old one. A file that cannot be read keeps the served pair and logs a WARN. The plain port stays as it is. | `QITS_INGRESS_TLS_ENABLED=false` turns off all of direct ingress |
 | The gate | On both ports. Health (`/q/health/*`) stays open, which the deployer's probe on `localhost:8080` needs. See "The gate" below. | `QITS_INGRESS_AUTH_ENABLED=false` (the realm and the session gate go with it) |
-| CORS | For https pages under `QITS_DOMAIN`, with credentials, and loopback pages, without. | `QITS_INGRESS_CORS_ENABLED=false` |
+| CORS | For the platform's private https pages (see "Private pages"), with credentials, and loopback pages, without. | `QITS_INGRESS_CORS_ENABLED=false` |
 | 421 | A TLS request for a name not in `QITS_SERVED_HOSTS` gets 421, and an HTTP/2 connection a GOAWAY. The plain port is not checked. Without `QITS_SERVED_HOSTS` there is no check. | - |
 | Shutdown delay | 5 s: after SIGTERM the service keeps serving while readiness reports down. | `QITS_INGRESS_SHUTDOWN_DELAY=0s` |
 
@@ -2118,11 +2127,23 @@ The gate can also be turned on without TLS, with `qits.ingress.auth.enabled=true
 ## The session gate
 
 On `qits.ingress.session-paths` a request without a credential passes when its `qits-session`
-cookie is live at idp. The session opens the page only; it writes no identity. A browser without a
+cookie is live at idp. The cookie (the configured name) is read from the raw `Cookie` lines by one
+strict reader: when the name appears more than once, in any spelling a lenient reader also accepts
+(after `,` or whitespace, another case, a second `Cookie` line), the request has no session,
+because a host under the domain can plant a second cookie that browsers send first. The session opens the page only; it writes no identity. A browser without a
 session is sent to idp's login page (navigation) or gets a 401 that names it (fetch). A WebSocket
 upgrade, or any method but GET, HEAD and OPTIONS, that relies on the cookie alone also needs its
-`Origin` (or else its `Referer`) to be an https page under `QITS_DOMAIN`, or it gets 403. Loopback
-pages never count for a cookie. Session paths need `QITS_DOMAIN` and the service's idp client.
+`Origin` (or else its `Referer`) to be a private https page of the platform, or it gets 403.
+Loopback pages never count for a cookie. Session paths need `QITS_DOMAIN` and the service's idp
+client.
+
+**Private pages** (qits-3523). CORS with credentials, the cookie check above, the WebSocket
+bearer and the login return host admit only these hosts: the door `qits.<domain>`, and one
+application `<app>.qits.<domain>` (one label, not `public`), https with no port (not even `:443`).
+Never admitted: the apex `<domain>` and `node.<domain>` (both resolve to the public address, where
+qits-public answers), qits-public's `public.qits.<domain>` and every name under it,
+`Origin: null`, deeper names, and other projects' hosts. A login for any other host returns to
+`qits.<domain>`, and a 401 on qits-public's host names no realm there. `PlatformHosts.PUBLIC_LABEL` is the one place the label is named.
 
 ## The WebSocket bearer
 
@@ -2153,7 +2174,7 @@ one under `QITS_DOMAIN` may offer the bearer; any other gets 403.
 | `qits.ingress.anonymous-paths` | none | Paths open without a credential, besides health. |
 | `qits.ingress.docker-realm` | `false` | The `/token` realm. Acts only with the gate on. |
 | `qits.ingress.session-paths` | none | Paths a live session cookie opens. Act only with the gate on. |
-| `qits.ingress.cors.enabled` | `false`; `true` in direct ingress | CORS for pages under the domain and loopback pages. |
+| `qits.ingress.cors.enabled` | `false`; `true` in direct ingress | CORS for the platform's private pages and loopback pages. |
 | `qits.ingress.hosts` | none; `QITS_SERVED_HOSTS` in direct ingress | The names this service serves on TLS; other names get 421. |
 | `qits.ingress.idp.url`, `.issuer` | from the domain | Where idp is, and what it calls itself. Set both only in tests. |
 | `qits.ingress.idp.client-id`, `.client-secret` | `${QITS_RESOURCE_IDP_CLIENT_ID}`, `_SECRET` | The service's own idp client, for introspection. |

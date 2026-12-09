@@ -1243,9 +1243,12 @@ class HostileHostTest {
   @Test
   void aPingFloodEndsTheSession() throws Exception {
     PipedSession p = new PipedSession();
+    // One write: the session ending mid-flood cannot fail the test's write (qits-3597).
+    java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
     for (int i = 0; i < 200; i++) {
-      frame(p.peerOut, Yamux.PING, Yamux.SYN, 0, i);
+      frame(buf, Yamux.PING, Yamux.SYN, 0, i);
     }
+    p.peerOut.write(buf.toByteArray());
     p.peerOut.flush();
     PublicClaimClientTest.eventually("the session ended", p.yamux::isClosed);
     assertTrue(String.valueOf(p.yamux.cause()).contains("pings"), String.valueOf(p.yamux.cause()));

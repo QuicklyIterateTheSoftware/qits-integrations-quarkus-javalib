@@ -35,9 +35,8 @@ class PublicClaimClientTest {
   final TestPki publicCa = new TestPki("qits test public CA");
   final List<AutoCloseable> closing = new ArrayList<>();
   HttpServer service;
-  /** How many /slow requests the service has begun to answer. */
-  final java.util.concurrent.atomic.AtomicInteger slowStarted =
-      new java.util.concurrent.atomic.AtomicInteger();
+  /** Set once a /slow request reached the service. */
+  final AtomicBoolean slowEntered = new AtomicBoolean();
 
   @BeforeEach
   void startService() throws IOException {
@@ -47,7 +46,7 @@ class PublicClaimClientTest {
         exchange -> {
           String path = exchange.getRequestURI().getPath();
           if (path.endsWith("/slow")) {
-            slowStarted.incrementAndGet();
+            slowEntered.set(true);
             sleep(Duration.ofMillis(700));
           }
           byte[] body = ("hello " + path).getBytes(StandardCharsets.UTF_8);
@@ -273,9 +272,7 @@ class PublicClaimClientTest {
                     answers.add(e.toString());
                   }
                 });
-    // Stop only once the request is in the service, however slow the machine: a fixed sleep let a
-    // loaded run stop before the request arrived, which is then (rightly) refused.
-    eventually("in flight", () -> slowStarted.get() == 1);
+    eventually("the request reached the service", slowEntered::get);
     c.stop();
     inFlight.join();
     assertEquals(List.of("HTTP/1.1 200 OK hello /a/slow"), answers);

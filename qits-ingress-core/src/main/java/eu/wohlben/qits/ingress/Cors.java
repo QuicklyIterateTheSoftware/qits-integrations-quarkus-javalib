@@ -11,8 +11,9 @@ import java.util.List;
  * CORS, ported from the edge's {@code EdgeCors}.
  *
  * <ul>
- *   <li>An https origin under the domain, at any depth, is echoed with {@code
- *       Access-Control-Allow-Credentials: true}.
+ *   <li>An https origin that is a private platform page ({@link PlatformHosts#isPrivatePage}) is
+ *       echoed with {@code Access-Control-Allow-Credentials: true}; qits-public's host and {@code
+ *       null} never are.
  *   <li>A loopback origin ({@code http://localhost[:port]}, {@code http://127.0.0.1[:port]}) is
  *       echoed WITHOUT credentials: an {@code ng serve} page sends a bearer, never a cookie.
  *   <li>A preflight is answered 204 before the gate: it carries no credential by definition.
