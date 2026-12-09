@@ -176,9 +176,18 @@ final class FakePublic implements AutoCloseable {
   }
 
   static String request(Yamux y, String path) throws IOException {
+    return request(y, path, "");
+  }
+
+  /** A GET with extra header lines, each ending in CRLF. */
+  String request(String path, String headers) throws IOException {
+    return request(holder.get().yamux(), path, headers);
+  }
+
+  static String request(Yamux y, String path, String headers) throws IOException {
     Yamux.Stream s = y.open();
     byte[] req =
-        ("GET " + path + " HTTP/1.1\r\nHost: " + NAME + "\r\nConnection: close\r\n\r\n")
+        ("GET " + path + " HTTP/1.1\r\nHost: " + NAME + "\r\n" + headers + "Connection: close\r\n\r\n")
             .getBytes(StandardCharsets.US_ASCII);
     s.write(req, 0, req.length);
     String all = new String(s.input().readAllBytes(), StandardCharsets.UTF_8);

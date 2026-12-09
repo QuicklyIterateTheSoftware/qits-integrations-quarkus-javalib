@@ -100,7 +100,7 @@ public class PublicRequestRoute {
         headers.remove(name);
       }
     }
-    String kept = Guard.withoutCookies(cookies, platformCookies);
+    String kept = PublicCookies.build(cookies, platformCookies);
     if (kept != null) {
       headers.set("Cookie", kept);
     }

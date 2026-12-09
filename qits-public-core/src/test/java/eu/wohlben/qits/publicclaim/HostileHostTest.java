@@ -332,6 +332,35 @@ class HostileHostTest {
         () -> new Guard(null, List.of("Authorization"), 0, 0, null, null, null, 0, null));
   }
 
+  /**
+   * Eighth review: the client writes Cookie anew from the pairs that parse strictly, so no spelling
+   * of a platform cookie reaches the service, read raw or by Netty's decoders.
+   */
+  @Test
+  void noSpellingOfAPlatformCookieReachesTheService() throws Exception {
+    Yamux y = claimed();
+    for (String cookie : HostileCookies.ATTACKS) {
+      seen.clear();
+      String answer = send(y, get("/svc/api/public/x", "Cookie: " + cookie + "\r\n"));
+      if (status(answer) == 400) {
+        continue;
+      }
+      assertEquals(200, status(answer), cookie);
+      List<String> got = seen.get(0).headers().get("cookie");
+      String header = got == null ? null : String.join("; ", got);
+      assertEquals(List.of(), HostileCookies.platformCookiesIn(header), "sent " + cookie.replace("\0", "\\0"));
+    }
+    seen.clear();
+    send(y, get("/svc/api/public/x",
+        "Cookie: theme=dark;  tz=CET; a=\"q\"; $x=1; b=c d; c=d; e.f=1; g%2Dh=1; i_j=2; "
+            + "k=" + "v".repeat(PublicCookies.MAX_VALUE + 1) + "; " + "n".repeat(PublicCookies.MAX_NAME + 1) + "=1\r\n"));
+    assertEquals(List.of("theme=dark; a=\"q\"; c=d; i_j=2"), seen.get(0).headers().get("cookie"),
+        "only the pairs that parse, written anew");
+    seen.clear();
+    send(y, get("/svc/api/public/x", "Cookie: " + "a=b; ".repeat(PublicCookies.MAX_PAIRS) + "c=d\r\n"));
+    assertNull(seen.get(0).headers().get("cookie"), "too many pairs: no cookies at all");
+  }
+
   @Test
   void theHeadSizeIsBounded() throws Exception {
     Yamux y = claimed();

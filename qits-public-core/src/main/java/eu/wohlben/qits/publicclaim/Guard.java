@@ -138,32 +138,6 @@ public record Guard(
     throw new IllegalArgumentException(name + " is negative; no bound can be turned off");
   }
 
-  /**
-   * The cookies of these Cookie header values without the ones named in {@code drop} (matched
-   * without case, as some readers do), joined into one value; null when none is left.
-   */
-  static String withoutCookies(List<String> values, List<String> drop) {
-    StringBuilder out = new StringBuilder();
-    for (String value : values) {
-      for (String pair : value.split(";")) {
-        String p = pair.strip();
-        if (p.isEmpty()) {
-          continue;
-        }
-        int eq = p.indexOf('=');
-        String name = (eq < 0 ? p : p.substring(0, eq)).strip();
-        if (drop.stream().anyMatch(name::equalsIgnoreCase)) {
-          continue;
-        }
-        if (out.length() > 0) {
-          out.append("; ");
-        }
-        out.append(p);
-      }
-    }
-    return out.length() == 0 ? null : out.toString();
-  }
-
   /** Whether a header from qits-public reaches the service. A name with '_' never does. */
   boolean allows(String name) {
     String lower = name.toLowerCase(Locale.ROOT);

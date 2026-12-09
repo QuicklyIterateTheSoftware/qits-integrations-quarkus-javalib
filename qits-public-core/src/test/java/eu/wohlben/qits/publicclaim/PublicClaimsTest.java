@@ -46,6 +46,25 @@ class PublicClaimsTest {
     assertEquals("prefix=null", direct.body());
   }
 
+  /** Eighth review: RESTEasy's @CookieParam sees no platform cookie, however the host spells it. */
+  @Test
+  void cookieParamSeesNoPlatformCookie() throws Exception {
+    FakePublic fake = FakePublicResource.fake;
+    PublicClaimClientTest.eventually("claimed", () -> fake.holder.get() != null);
+    for (String cookie : HostileCookies.ATTACKS) {
+      String answer = fake.request("/sample/public/cookies", "Cookie: " + cookie + "\r\n");
+      if (answer.startsWith("HTTP/1.1 400")) {
+        continue;
+      }
+      org.junit.jupiter.api.Assertions.assertTrue(
+          answer.startsWith("HTTP/1.1 200") && answer.contains("session=null upper=null device=null"),
+          "sent " + cookie + ": " + answer);
+    }
+    assertEquals(
+        "HTTP/1.1 200 OK session=null upper=null device=null theme=dark",
+        fake.request("/sample/public/cookies", "Cookie: theme=dark; qits-session=s\r\n"));
+  }
+
   @io.quarkus.test.common.http.TestHTTPResource("/")
   java.net.URL url;
 }

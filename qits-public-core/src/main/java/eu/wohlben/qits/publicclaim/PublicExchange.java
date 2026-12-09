@@ -161,7 +161,7 @@ final class PublicExchange {
         req.append(h[0]).append(": ").append(h[1]).append("\r\n");
       }
     }
-    String cookie = Guard.withoutCookies(cookies, Guard.PLATFORM_COOKIES);
+    String cookie = PublicCookies.build(cookies, List.of());
     if (cookie != null) {
       req.append("Cookie: ").append(cookie).append("\r\n");
     }

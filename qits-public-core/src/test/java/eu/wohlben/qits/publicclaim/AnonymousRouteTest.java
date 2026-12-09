@@ -37,6 +37,7 @@ class AnonymousRouteTest {
   int port;
   final List<String> gateSaw = new CopyOnWriteArrayList<>();
   final List<String> handlerSaw = new CopyOnWriteArrayList<>();
+  final List<String> vertxCookies = new CopyOnWriteArrayList<>();
 
   @BeforeEach
   void start() throws Exception {
@@ -52,6 +53,12 @@ class AnonymousRouteTest {
       rc.next();
     });
     router.route().handler(rc -> {
+      for (String name : HostileCookies.PLATFORM) {
+        var c = rc.request().getCookie(name);
+        if (c != null) {
+          vertxCookies.add(name + "=" + c.getValue());
+        }
+      }
       handlerSaw.add("cookie=" + rc.request().getHeader("Cookie"));
       rc.response().end("ok");
     });
@@ -80,6 +87,22 @@ class AnonymousRouteTest {
     assertEquals(
         List.of("authorization=null cookie=theme=dark; tz=CET protocol=null user=null"), gateSaw);
     assertEquals(List.of("cookie=theme=dark; tz=CET"), handlerSaw);
+  }
+
+  /** Eighth review: Vert.x getCookie finds no platform cookie, however the host spells it. */
+  @Test
+  void getCookieFindsNoPlatformCookie() throws Exception {
+    for (String cookie : HostileCookies.ATTACKS) {
+      String answer = send("127.0.0.2",
+          "GET /svc/api/public/x HTTP/1.1\r\nHost: x\r\nCookie: " + cookie + "\r\nConnection: close\r\n\r\n");
+      if (answer.startsWith("HTTP/1.1 400")) {
+        continue;
+      }
+      assertTrue(answer.startsWith("HTTP/1.1 200"), answer);
+      assertEquals(List.of(), vertxCookies, "sent " + cookie);
+      String last = handlerSaw.get(handlerSaw.size() - 1);
+      assertEquals(List.of(), HostileCookies.platformCookiesIn(last.substring("cookie=".length())), cookie);
+    }
   }
 
   /** Any other request keeps its credentials: the gate judges them as before. */

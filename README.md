@@ -2341,11 +2341,19 @@ address; anything else refuses the start.
   is present.
 
 **Credentials.** A public request is anonymous, whatever it carries. The client drops
-`Authorization` and takes the platform's cookies (`qits-session`, `qits-device`, names matched
-without case) out of `Cookie`; other cookies pass. Inside the service a second route, at order
+`Authorization` and keeps the platform's cookies (`qits-session`, `qits-device`, names matched
+without case) out of `Cookie`; other cookies pass. `Cookie` is written anew, not filtered, because
+Netty (Vert.x `getCookie`, RESTEasy `@CookieParam`) parses it more leniently than a filter would:
+it is parsed strictly: pairs split by `;` and at most one space; a name is `[A-Za-z0-9_-]{1,64}`
+exactly (no `%`, `.`, space or other token characters, which some readers decode or turn into `_`);
+a value is at most 4096 cookie-octets, optionally quoted, never decoded. Only the pairs that parse
+and are not the platform's (compared without case, `_` read as `-`) are written back, as
+`name=value; name=value`. A comma outside a quoted value, more than
+50 pairs or more than 8 KiB yields no cookies at all. Inside the service a second route, at order
 -1600, ahead of qits-ingress-core's gate (-1500) and of Quarkus' authentication, does the same for
 every request from the public source address: it keeps only the headers the client sends, and
-takes the platform's cookies (and `qits.ingress.sessions.cookie-name`, when set) out of `Cookie`.
+writes `Cookie` anew the same way, without the platform's cookies (and
+`qits.ingress.sessions.cookie-name`, when set).
 So neither a bearer nor the session cookie can authenticate a public request. With
 qits-ingress-core's gate on (direct ingress), a claimed path is then served only when the service
 lists it in `qits.ingress.anonymous-paths` (`/prefix/*` for a whole prefix); any other answers
