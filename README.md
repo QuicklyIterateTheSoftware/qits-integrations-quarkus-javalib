@@ -2292,8 +2292,8 @@ qits-public may open any number of streams and send any bytes on them. Per strea
   `X-Forwarded-Proto: https`, `X-Qits-Public-Prefix` to the matched prefix, `Content-Length` or
   `Transfer-Encoding: chunked` from the parsed body, and `Connection: close`.
 - **holds the bounds** below. The stream cap (`max-streams` at a time) holds for the whole client,
-  across every session. A new stream over it waits up to 500 ms for a slot, then is reset alone,
-  and a WARN `refused streams from qits-public over the cap` is logged at most once a second, with
+  across every session. A new stream over it is reset at once, alone (qits-public answers that
+  request 502); nothing waits for a slot, so a burst over the cap delays no other stream. A WARN `refused streams from qits-public over the cap` is logged at most once a second, with
   `refused`, `active` and `maxStreams`. There is no rate cap in the client: one shared by all users
   would let one anonymous client get everyone's streams refused. qits-public limits each address.
 
@@ -2301,19 +2301,21 @@ The yamux layer holds too. A limit that one stream can reach resets that stream 
 session: an anonymous client can make qits-public send any request, and must not cut the other
 users of the service.
 
-- **Own allowance:** each served stream and each control stream keeps its own window of 256 KiB,
-  which no other stream can use. Only streams not admitted yet (waiting to be accepted) share a
-  budget of 4 MiB per session, so an old task's session cannot starve the new one; a stream
-  refused over the cap is reset at once.
-- **Per stream (reset):** data past that shared budget, on a stream not admitted; more
-  than 1024 data frames averaging under 32 bytes (a body sent in 1-byte chunks); a stream over the
-  accept backlog of 64. A stream buffers in one array that grows with its bytes up to the window,
+- **Admission:** a stream qits-public opens is admitted only with a free slot of the stream cap,
+  and while fewer than `max-streams + 48` streams are open (a correct qits-public holds at most 32
+  per session). Otherwise it is reset at once: it is never created, holds no bytes and starts no
+  thread. The slot comes back when the request ends, or when the session ends first.
+- **Own allowance:** each served stream and each control stream holds at most its window of
+  256 KiB.
+- **Per stream (reset):** more than 1024 data frames averaging under 32 bytes (a body sent in
+  1-byte chunks); a stream over the accept backlog of 64. A stream buffers in one array that grows with its bytes up to the window,
   never one per frame.
 - **Per session (end), only qits-public itself can cause these:** a data frame longer than the
   256 KiB window or a window update that would overflow (before anything is allocated); more than 5
   ping requests a second (burst 20); a control line over 64 KiB; a write to qits-public that blocks
-  for 10 s, a wait of 10 s for the write lock, or 1024 control frames waiting to be written. Pings
-  and resets are written off the reader thread. When a writer is stuck, the session closes its
+  for 10 s, or a wait of 10 s for the write lock. Pings and resets are written off the reader
+  thread; past 1024 waiting, one is dropped, never the session. A burst of anonymous requests
+  through a correct qits-public never ends the session. When a writer is stuck, the session closes its
   socket at once (SO_LINGER 0) instead of waiting to send TLS close_notify; every stream is
   aborted, every waiter woken, and every slot of the stream cap returned, so a qits-public that
   stops reading cannot stall the client, its later sessions, or `stop()`.
