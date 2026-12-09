@@ -66,7 +66,12 @@ class SessionRulesTest {
     assertFalse(Sessions.admitsOrigin("https://app.acme.example.com", DOMAIN));
     assertFalse(Sessions.admitsOrigin("https://-x.qits.example.com", DOMAIN));
     assertFalse(Sessions.admitsOrigin("https://null", DOMAIN));
-    assertTrue(Sessions.admitsOrigin("https://landing.qits.example.com:8443", DOMAIN));
+    // Eighth review: no explicit port, as in the Go library.
+    assertFalse(Sessions.admitsOrigin("https://landing.qits.example.com:8443", DOMAIN));
+    assertFalse(Sessions.admitsOrigin("https://landing.qits.example.com:443", DOMAIN));
+    assertFalse(Sessions.admitsOrigin("https://qits.example.com:1", DOMAIN));
+    assertFalse(Sessions.admitsOrigin("https://qits.example.com:", DOMAIN));
+    assertFalse(Sessions.admitsOrigin("https://landing.qits.example.com.", DOMAIN));
     assertFalse(Sessions.admitsOrigin("http://landing.qits.example.com", DOMAIN), "https only");
     assertFalse(Sessions.admitsOrigin("https://example.com.evil.example", DOMAIN));
     assertFalse(Sessions.admitsOrigin("https://evilexample.com", DOMAIN));

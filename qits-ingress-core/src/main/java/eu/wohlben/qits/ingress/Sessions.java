@@ -254,8 +254,14 @@ public class Sessions {
     if (!origin.regionMatches(true, 0, scheme, 0, scheme.length())) {
       return false;
     }
-    String host = authority(origin.substring(scheme.length()));
-    return host != null && PlatformHosts.isPrivatePage(bare(host), domain);
+    String rest = origin.substring(scheme.length());
+    // No port, not even :443 or an empty one: one page has one spelling, as in the Go library
+    // (eighth review).
+    if (rest.indexOf(':') >= 0) {
+      return false;
+    }
+    String host = authority(rest);
+    return host != null && PlatformHosts.isPrivatePage(host, domain);
   }
 
   /**

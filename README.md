@@ -2136,7 +2136,8 @@ client.
 
 **Private pages** (qits-3523). CORS with credentials, the cookie check above and the WebSocket
 bearer admit only these hosts: the apex `<domain>`, the door `qits.<domain>`, and one
-application `<app>.qits.<domain>` (one label). Never admitted: qits-public's
+application `<app>.qits.<domain>` (one label), https with no port (not even `:443`). Never
+admitted: qits-public's
 `public.qits.<domain>` and every name under it (it serves the public internet and may be
 hostile), `Origin: null`, deeper names, and other projects' hosts. A login never returns to
 qits-public's host (the return host falls back to `qits.<domain>`), and a 401 on that host names
