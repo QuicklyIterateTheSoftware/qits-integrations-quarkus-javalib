@@ -463,16 +463,40 @@ class HostileHostTest {
 
   @Test
   void streamsPerSecondAreCapped() throws Exception {
-    guard = new Guard(null, null, 0, 0, null, null, null, 0, 5);
+    int rate = 5;
+    guard = new Guard(null, null, 0, 0, null, null, null, 0, rate);
     try (Recorded log = new Recorded()) {
       Yamux y = claimed();
-      int served = 0;
+      // qits-3622: all 20 go out back to back, then are read together, and the bound is the
+      // bucket's own: a full burst plus what refills over the measured window. A slow machine
+      // widens the window and the bound with it, instead of failing a fixed count.
+      byte[] b = get("/svc/api/public/x").getBytes(StandardCharsets.ISO_8859_1);
+      long start = System.nanoTime();
+      List<Yamux.Stream> streams = new ArrayList<>();
       for (int i = 0; i < 20; i++) {
-        if (status(send(y, get("/svc/api/public/x"), Duration.ofSeconds(1))) == 200) {
-          served++;
+        Yamux.Stream s = y.open();
+        try {
+          s.write(b, 0, b.length);
+        } catch (IOException refused) {
+          // reset before the write: refused
         }
+        streams.add(s);
       }
-      assertTrue(served <= 8, served + " of 20 served at 5 per second");
+      List<String> answers = new CopyOnWriteArrayList<>();
+      List<Thread> readers = new ArrayList<>();
+      for (Yamux.Stream s : streams) {
+        readers.add(Thread.ofVirtual().start(() -> answers.add(readFor(s.input(), Duration.ofSeconds(1)))));
+      }
+      for (Thread r : readers) {
+        r.join();
+      }
+      double elapsed = (System.nanoTime() - start) / 1e9;
+      long served = answers.stream().filter(a -> status(a) == 200).count();
+      // Every admission falls inside [start, now], and the bucket starts at most full.
+      double bound = rate + rate * elapsed;
+      assertTrue(served >= 1, "nothing served");
+      assertTrue(served <= bound,
+          served + " of 20 served at " + rate + " per second within " + elapsed + " s (bound " + bound + ")");
       assertTrue(log.lines.stream().anyMatch(l -> l.contains("cap=rate")), log.lines.toString());
     }
   }
