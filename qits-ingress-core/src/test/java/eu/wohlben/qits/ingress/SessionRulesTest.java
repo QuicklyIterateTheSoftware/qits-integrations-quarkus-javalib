@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.vertx.core.http.HttpMethod;
 import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /** The session gate's and the origin rules without an application, ported from the edge. */
@@ -37,25 +38,13 @@ class SessionRulesTest {
   }
 
   @Test
-  void aReturnHostIsAtMostThreeLabelsUnderTheDomain() {
-    assertTrue(Sessions.underDomain("example.com", DOMAIN, 3), "the domain itself");
-    assertTrue(Sessions.underDomain("qits.example.com", DOMAIN, 3));
-    assertTrue(Sessions.underDomain("docs.qits.example.com", DOMAIN, 3));
-    assertTrue(Sessions.underDomain("projects.dev.qits.example.com", DOMAIN, 3));
-    assertFalse(Sessions.underDomain("a.b.c.d.example.com", DOMAIN, 3), "four labels");
-    assertFalse(Sessions.underDomain("docs.qits.evil.example", DOMAIN, 3));
-    assertFalse(Sessions.underDomain("example.com.evil.example", DOMAIN, 3));
-    assertFalse(Sessions.underDomain("evilexample.com", DOMAIN, 3));
-    assertFalse(Sessions.underDomain(".example.com", DOMAIN, 3));
-    assertFalse(Sessions.underDomain(null, DOMAIN, 3));
-  }
-
-  @Test
   void corsAndTheSubprotocolAdmitOnlyThePlatformsPrivatePages() {
     assertTrue(Sessions.admitsOrigin("https://landing.qits.example.com", DOMAIN));
     assertTrue(Sessions.admitsOrigin("https://qits.example.com", DOMAIN));
     assertTrue(Sessions.admitsOrigin("https://CI.Qits.Example.com", DOMAIN));
-    assertTrue(Sessions.admitsOrigin("https://example.com", DOMAIN));
+    // Ninth review: no platform page lives at the apex; it resolves to the public address.
+    assertFalse(Sessions.admitsOrigin("https://example.com", DOMAIN));
+    assertFalse(Sessions.admitsOrigin("https://node.example.com", DOMAIN));
     // qits-3523: qits-public may be hostile; deeper names and other projects are no platform page.
     assertFalse(Sessions.admitsOrigin("https://public.qits.example.com", DOMAIN));
     assertFalse(Sessions.admitsOrigin("https://PUBLIC.qits.example.com", DOMAIN));
@@ -125,6 +114,39 @@ class SessionRulesTest {
         "https://idp.qits.example.com/idp/login?return_host=qits.example.com&return_path=%2Fx",
         Sessions.loginLocation(
             "https://idp.qits.example.com", "/idp/login", DOMAIN, "a.public.qits.example.com:443", "/x"));
+  }
+
+  /**
+   * Ninth review: a login returns only to a private application host, qits.<domain> or
+   * <app>.qits.<domain>; everything else returns to the door.
+   */
+  @Test
+  void aLoginReturnsOnlyToAPrivateApplicationHost() {
+    for (String host : List.of("qits.example.com", "ci.qits.example.com", "CI.Qits.example.com")) {
+      assertEquals(
+          "https://idp.qits.example.com/idp/login?return_host="
+              + host.toLowerCase(java.util.Locale.ROOT)
+              + "&return_path=%2Fx",
+          Sessions.loginLocation("https://idp.qits.example.com", "/idp/login", DOMAIN, host, "/x"),
+          host);
+    }
+    for (String host :
+        List.of(
+            "example.com",
+            "node.example.com",
+            "x.node.example.com",
+            "public.qits.example.com",
+            "projects.dev.qits.example.com",
+            "ci.acme.example.com",
+            "qits.example.com.evil.tld",
+            "ci.qits.example.com:8443",
+            "qits.example.com:443",
+            "ci.qits.example.com.")) {
+      assertEquals(
+          "https://idp.qits.example.com/idp/login?return_host=qits.example.com&return_path=%2Fx",
+          Sessions.loginLocation("https://idp.qits.example.com", "/idp/login", DOMAIN, host, "/x"),
+          host);
+    }
   }
 
   @Test

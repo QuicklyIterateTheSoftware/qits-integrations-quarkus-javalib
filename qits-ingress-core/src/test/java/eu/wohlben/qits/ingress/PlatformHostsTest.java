@@ -23,7 +23,10 @@ class PlatformHostsTest {
 
   @Test
   void aPrivatePageIsTheApexTheDoorOrOneApplication() {
-    assertTrue(PlatformHosts.isPrivatePage("example.com", "example.com"));
+    assertFalse(PlatformHosts.isPrivatePage("example.com", "example.com"), "the apex");
+    assertFalse(PlatformHosts.isPrivatePage("node.example.com", "example.com"));
+    assertFalse(PlatformHosts.isPrivatePage("x.node.example.com", "example.com"));
+    assertFalse(PlatformHosts.isPrivatePage("qits.example.com.evil.tld", "example.com"));
     assertTrue(PlatformHosts.isPrivatePage("qits.example.com", "example.com"));
     assertTrue(PlatformHosts.isPrivatePage("ci.qits.example.com", "example.com"));
     assertFalse(PlatformHosts.isPrivatePage("public.qits.example.com", "example.com"));

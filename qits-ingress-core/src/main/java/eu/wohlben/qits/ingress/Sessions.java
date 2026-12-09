@@ -43,9 +43,6 @@ public class Sessions {
 
   static final String FETCH_MODE = "Sec-Fetch-Mode";
 
-  /** How many labels a browser return host may have left of the domain. */
-  static final int RETURN_HOST_LABELS = 3;
-
   @Inject IngressConfig config;
 
   @Inject Idp idp;
@@ -188,15 +185,15 @@ public class Sessions {
 
   /**
    * {@code <login origin><login path>?return_host=…&return_path=…}. The return host is the
-   * requested authority when it is a browser host under the domain, else the platform door {@code
-   * qits.<domain>}: an open-redirect guard. qits-public's host is never a return host.
+   * requested authority when it is a private application host ({@link
+   * PlatformHosts#isPrivatePage}: {@code qits.<domain>} or {@code <app>.qits.<domain>}, no port),
+   * else the platform door {@code qits.<domain>}. Not the apex, {@code node.<domain>} or anything
+   * else under the domain: those resolve to the public address, where qits-public answers.
    */
   static String loginLocation(
       String loginOrigin, String loginPath, String domain, String requestedAuthority, String uri) {
     String host = authority(requestedAuthority);
-    if (host == null
-        || !underDomain(bare(host), domain, RETURN_HOST_LABELS)
-        || PlatformHosts.isPublic(bare(host), domain)) {
+    if (host == null || host.indexOf(':') >= 0 || !PlatformHosts.isPrivatePage(host, domain)) {
       host = "qits." + domain;
     }
     return loginOrigin
@@ -211,33 +208,6 @@ public class Sessions {
   static String bare(String authority) {
     int colon = authority.lastIndexOf(':');
     return colon < 0 ? authority : authority.substring(0, colon);
-  }
-
-  /**
-   * Whether {@code host} is the domain itself, or a name under it with at most {@code maxLabels}
-   * labels to its left.
-   */
-  static boolean underDomain(String host, String domain, int maxLabels) {
-    if (host == null || domain == null || domain.isEmpty()) {
-      return false;
-    }
-    if (host.equals(domain)) {
-      return true;
-    }
-    if (!host.endsWith("." + domain)) {
-      return false;
-    }
-    String leading = host.substring(0, host.length() - domain.length() - 1);
-    if (leading.isEmpty()) {
-      return false;
-    }
-    int labels = 1;
-    for (int i = 0; i < leading.length(); i++) {
-      if (leading.charAt(i) == '.') {
-        labels++;
-      }
-    }
-    return labels <= maxLabels;
   }
 
   /**

@@ -2134,14 +2134,13 @@ upgrade, or any method but GET, HEAD and OPTIONS, that relies on the cookie alon
 Loopback pages never count for a cookie. Session paths need `QITS_DOMAIN` and the service's idp
 client.
 
-**Private pages** (qits-3523). CORS with credentials, the cookie check above and the WebSocket
-bearer admit only these hosts: the apex `<domain>`, the door `qits.<domain>`, and one
-application `<app>.qits.<domain>` (one label), https with no port (not even `:443`). Never
-admitted: qits-public's
-`public.qits.<domain>` and every name under it (it serves the public internet and may be
-hostile), `Origin: null`, deeper names, and other projects' hosts. A login never returns to
-qits-public's host (the return host falls back to `qits.<domain>`), and a 401 on that host names
-no realm there. `PlatformHosts.PUBLIC_LABEL` is the one place the label is named.
+**Private pages** (qits-3523). CORS with credentials, the cookie check above, the WebSocket
+bearer and the login return host admit only these hosts: the door `qits.<domain>`, and one
+application `<app>.qits.<domain>` (one label, not `public`), https with no port (not even `:443`).
+Never admitted: the apex `<domain>` and `node.<domain>` (both resolve to the public address, where
+qits-public answers), qits-public's `public.qits.<domain>` and every name under it,
+`Origin: null`, deeper names, and other projects' hosts. A login for any other host returns to
+`qits.<domain>`, and a 401 on qits-public's host names no realm there. `PlatformHosts.PUBLIC_LABEL` is the one place the label is named.
 
 ## The WebSocket bearer
 

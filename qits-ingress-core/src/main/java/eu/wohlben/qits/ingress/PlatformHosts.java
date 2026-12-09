@@ -6,9 +6,11 @@ import java.util.Locale;
  * Which host names are the platform's own private pages (qits-3523).
  *
  * <p>qits-public serves the public internet at {@code public.qits.<domain>} and may be hostile:
- * its pages are never the platform's, whatever the domain says. A private page is the apex {@code
- * <domain>}, the platform's door {@code qits.<domain>}, or one application of it, {@code
- * <app>.qits.<domain>} with one label; never a deeper name or another project's host.
+ * its pages are never the platform's, whatever the domain says. A private page is the platform's
+ * door {@code qits.<domain>}, or one application of it, {@code <app>.qits.<domain>} with one label
+ * that is not {@code public}; never the apex or {@code node.<domain>} (both resolve to the public
+ * address, ninth review), a deeper name or another project's host. It is also the only kind of
+ * host a login returns to.
  */
 public final class PlatformHosts {
 
@@ -40,7 +42,7 @@ public final class PlatformHosts {
     String h = host.toLowerCase(Locale.ROOT);
     String d = domain.toLowerCase(Locale.ROOT);
     String door = "qits." + d;
-    if (h.equals(d) || h.equals(door)) {
+    if (h.equals(door)) {
       return true;
     }
     if (!h.endsWith("." + door)) {
