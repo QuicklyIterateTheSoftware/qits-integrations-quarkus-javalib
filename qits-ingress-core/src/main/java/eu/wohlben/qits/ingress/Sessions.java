@@ -51,6 +51,12 @@ public class Sessions {
    */
   public static final String DEVICE_COOKIE = "qits-device";
 
+  /**
+   * The same credential on a public installation since qits-3523: host-only on idp's host (idp's
+   * {@code DeviceCookie.NAME}). No service reads it; none may pass it on.
+   */
+  public static final String HOST_DEVICE_COOKIE = "__Host-qits-device";
+
   static final String FETCH_MODE = "Sec-Fetch-Mode";
 
   @Inject IngressConfig config;

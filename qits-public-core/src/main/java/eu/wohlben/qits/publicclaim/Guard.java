@@ -61,10 +61,10 @@ public record Guard(
 
   /**
    * The platform's own cookies, never passed on with a public request. They are qits-ingress-core's
-   * {@code Sessions.SESSION_COOKIE} and {@code Sessions.DEVICE_COOKIE}; this module does not
+   * {@code Sessions.SESSION_COOKIE}, {@code DEVICE_COOKIE} and {@code HOST_DEVICE_COOKIE}; this module does not
    * depend on that one, so {@code PlatformCookiesTest} reads them from its source.
    */
-  static final List<String> PLATFORM_COOKIES = List.of("qits-session", "qits-device");
+  static final List<String> PLATFORM_COOKIES = List.of("qits-session", "qits-device", "__Host-qits-device");
 
   /** The client hints, Sec-CH-UA and the like. */
   static final String ALLOWED_PREFIX = "sec-ch-";

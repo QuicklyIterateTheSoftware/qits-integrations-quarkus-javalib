@@ -118,7 +118,11 @@ class AnonymousRouteTest {
   @Test
   void theNamesAndTheOrderAreTheIngressOnes() throws Exception {
     String sessions = Files.readString(INGRESS.resolve("Sessions.java"));
-    assertEquals(List.of(constant(sessions, "SESSION_COOKIE"), constant(sessions, "DEVICE_COOKIE")),
+    assertEquals(
+        List.of(
+            constant(sessions, "SESSION_COOKIE"),
+            constant(sessions, "DEVICE_COOKIE"),
+            constant(sessions, "HOST_DEVICE_COOKIE")),
         Guard.PLATFORM_COOKIES);
     assertTrue(PublicRequestRoute.ANONYMOUS_ORDER < gateOrder(), "the anonymous route runs after the gate");
     assertTrue(PublicRequestRoute.ROUTE_ORDER > gateOrder());

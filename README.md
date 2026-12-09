@@ -2364,7 +2364,7 @@ address; anything else refuses the start.
   is present.
 
 **Credentials.** A public request is anonymous, whatever it carries. The client drops
-`Authorization` and keeps the platform's cookies (`qits-session`, `qits-device`, names matched
+`Authorization` and keeps the platform's cookies (`qits-session`, `qits-device`, `__Host-qits-device`, names matched
 without case) out of `Cookie`; other cookies pass. `Cookie` is written anew, not filtered, because
 Netty (Vert.x `getCookie`, RESTEasy `@CookieParam`) parses it more leniently than a filter would:
 it is parsed strictly: pairs split by `;` and at most one space; a name is `[A-Za-z0-9_-]{1,64}`

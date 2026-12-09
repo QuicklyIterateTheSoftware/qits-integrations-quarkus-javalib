@@ -38,9 +38,11 @@ final class HostileCookies {
           "qits_session=STOLEN",
           "QITS_DEVICE=STOLEN",
           "qits-session%00=STOLEN",
-          "qits session=STOLEN");
+          "qits session=STOLEN",
+          "__Host-qits-device=STOLEN",
+          "theme=dark; __HOST-QITS-DEVICE=STOLEN");
 
-  static final Set<String> PLATFORM = Set.of("qits-session", "qits-device");
+  static final Set<String> PLATFORM = Set.of("qits-session", "qits-device", "__host-qits-device");
 
   private HostileCookies() {}
 
