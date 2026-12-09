@@ -264,7 +264,12 @@ public final class Yamux implements Closeable {
       accepts.offer(END);
       return null;
     }
-    s.windowUpdate();
+    try {
+      s.windowUpdate();
+    } catch (IOException | RuntimeException e) {
+      s.releaseSlot(); // the session ends: the stream is never served
+      throw e;
+    }
     return s;
   }
 
@@ -325,7 +330,7 @@ public final class Yamux implements Closeable {
     // Streams admitted and never accepted give their slots back.
     for (Stream s; (s = accepts.poll()) != null; ) {
       if (s != END) {
-        release.run();
+        s.releaseSlot();
       }
     }
     accepts.offer(END);
@@ -468,6 +473,7 @@ public final class Yamux implements Closeable {
             refuse = true;
           } else {
             s = new Stream(this, id);
+            s.slot.set(true);
             s.state = State.SYN_RECEIVED;
             streams.put(id, s);
             accepts.offer(s);
@@ -768,6 +774,20 @@ public final class Yamux implements Closeable {
         session.forget(this);
       }
       notifyAll();
+    }
+
+    /** Whether the stream still holds the slot it was admitted with. */
+    private final java.util.concurrent.atomic.AtomicBoolean slot =
+        new java.util.concurrent.atomic.AtomicBoolean();
+
+    /**
+     * Gives back the slot the stream was admitted with, exactly once, from whichever path gets
+     * there first: the request ends, the accept fails, or the session ends before the accept.
+     */
+    public void releaseSlot() {
+      if (slot.compareAndSet(true, false)) {
+        session.release.run();
+      }
     }
 
     /** Drops what the stream buffered and any data that still arrives for it. */

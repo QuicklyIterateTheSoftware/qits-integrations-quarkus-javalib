@@ -459,7 +459,7 @@ public final class PublicClaimClient {
         // Each stream arrives with its gate slot: the session admitted it.
         if (!live.accepting) {
           s.resetQueued();
-          gate.done();
+          s.releaseSlot();
           continue;
         }
         Yamux.Stream stream = s;
@@ -474,7 +474,7 @@ public final class PublicClaimClient {
                             options.targetPort().getAsInt(), PublicSockets.INSTANCE)
                         .run();
                   } finally {
-                    gate.done();
+                    stream.releaseSlot();
                     live.done();
                   }
                 });

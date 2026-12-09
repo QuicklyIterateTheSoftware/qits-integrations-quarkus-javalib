@@ -971,6 +971,60 @@ class HostileHostTest {
     assertEquals(1, released.get());
   }
 
+  /**
+   * Review note: a session that ends between admission and accept (the accept's window update
+   * fails) gives the slot back. Repeated past the cap of the shared gate, an honest session
+   * afterwards still gets every stream admitted.
+   */
+  @Test
+  void aSessionEndingBeforeTheAcceptGivesTheSlotBack() throws Exception {
+    StreamGate gate = new StreamGate(2);
+    for (int i = 0; i < 5; i++) {
+      java.io.PipedOutputStream peerOut = new java.io.PipedOutputStream();
+      java.io.PipedInputStream in = new java.io.PipedInputStream(peerOut, 1 << 16);
+      CountDownLatch admitted = new CountDownLatch(1);
+      java.io.OutputStream broken =
+          new java.io.OutputStream() {
+            @Override
+            public void write(int b) throws IOException {
+              throw new IOException("the host is gone");
+            }
+
+            @Override
+            public void write(byte[] b, int off, int len) throws IOException {
+              throw new IOException("the host is gone");
+            }
+          };
+      Yamux y = new Yamux(in, broken, () -> {}, true, x -> {},
+          () -> {
+            boolean ok = gate.admit();
+            admitted.countDown();
+            return ok;
+          },
+          gate::done, gate.maxOpen());
+      frame(peerOut, Yamux.WINDOW_UPDATE, Yamux.SYN, 2, 0);
+      peerOut.flush();
+      assertTrue(admitted.await(2, java.util.concurrent.TimeUnit.SECONDS));
+      assertThrows(IOException.class, y::accept);
+      assertTrue(y.isClosed());
+    }
+    java.util.concurrent.atomic.AtomicInteger slots = new java.util.concurrent.atomic.AtomicInteger();
+    PipedSession honest = new PipedSession(() -> {
+      boolean ok = gate.admit();
+      if (ok) {
+        slots.incrementAndGet();
+      }
+      return ok;
+    }, gate::done, gate.maxOpen());
+    frame(honest.peerOut, Yamux.WINDOW_UPDATE, Yamux.SYN, 2, 0);
+    frame(honest.peerOut, Yamux.WINDOW_UPDATE, Yamux.SYN, 4, 0);
+    honest.peerOut.flush();
+    assertEquals(2, honest.yamux.accept().id());
+    assertEquals(4, honest.yamux.accept().id());
+    assertEquals(2, slots.get(), "slots leaked by the ended sessions");
+    assertEquals(0, honest.yamux.refused());
+  }
+
   static int streamsOf(Yamux y) throws Exception {
     java.lang.reflect.Field f = Yamux.class.getDeclaredField("streams");
     f.setAccessible(true);
