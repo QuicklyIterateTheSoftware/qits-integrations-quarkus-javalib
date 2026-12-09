@@ -54,7 +54,7 @@ public interface IngressConfig {
   /** The session gate's details. */
   Sessions sessions();
 
-  /** CORS for origins under the domain and for loopback pages. */
+  /** CORS for the platform's private pages and for loopback pages. */
   Cors cors();
 
   /**

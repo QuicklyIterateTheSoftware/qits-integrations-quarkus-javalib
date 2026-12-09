@@ -26,7 +26,7 @@ import org.eclipse.microprofile.config.spi.ConfigSource;
  *       fills from the certificate source. With {@value #SEPARATE_LISTENER}{@code =true} this
  *       source sets no HTTP server key, and {@link WildcardListener} serves 443 instead;
  *   <li>the gate on every port, health left open;
- *   <li>CORS for pages under the platform domain;
+ *   <li>CORS for the platform's private pages;
  *   <li>421 for a TLS request to a name not in {@value #SERVED_HOSTS};
  *   <li>a 5 s shutdown delay.
  * </ul>

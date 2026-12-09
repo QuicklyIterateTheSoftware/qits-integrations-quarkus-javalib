@@ -90,6 +90,21 @@ class GateTest {
         "Bearer first for docker, then Basic for maven");
   }
 
+  /** qits-3523: a request that names qits-public's host is never told to log in there. */
+  @Test
+  void theChallengeNeverNamesThePublicHost() {
+    List<String> challenges =
+        given()
+            .header("Host", "public.qits." + GateProfile.DOMAIN)
+            .get("/api/echo")
+            .then()
+            .statusCode(401)
+            .extract()
+            .headers()
+            .getValues("WWW-Authenticate");
+    assertEquals(List.of("Bearer realm=\"qits\"", "Basic realm=\"qits\""), challenges);
+  }
+
   @Test
   void anAnonymousPathAndHealthNeedNoCredential() {
     given().get("/public/ping").then().statusCode(200).body(equalTo("pong"));
@@ -327,6 +342,21 @@ class GateTest {
         .statusCode(401)
         .header("Access-Control-Allow-Origin", nullValue())
         .header("Vary", containsString("Origin"));
+  }
+
+  /** qits-3523: qits-public's pages and a null origin are foreign, with or without credentials. */
+  @Test
+  void thePublicHostAndANullOriginGetNoCors() {
+    for (String origin : List.of("https://public.qits." + GateProfile.DOMAIN, "null")) {
+      given()
+          .header("Origin", origin)
+          .header("Authorization", "Bearer " + platformJwt())
+          .get("/api/echo")
+          .then()
+          .statusCode(200)
+          .header("Access-Control-Allow-Origin", nullValue())
+          .header("Access-Control-Allow-Credentials", nullValue());
+    }
   }
 
   @Test
@@ -571,7 +601,10 @@ class GateTest {
             Map.<String, String>of(),
             Map.of("Origin", "https://evil.example"),
             Map.of("Origin", "http://localhost:4200"),
-            Map.of("Referer", "https://evil.example/form"))) {
+            Map.of("Referer", "https://evil.example/form"),
+            Map.of("Origin", "https://public.qits." + GateProfile.DOMAIN),
+            Map.of("Origin", "null"),
+            Map.of("Referer", "https://public.qits." + GateProfile.DOMAIN + "/form"))) {
       given()
           .headers(page)
           .header("Cookie", "qits-session=write-cookie")

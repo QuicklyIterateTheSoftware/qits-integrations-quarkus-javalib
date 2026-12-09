@@ -51,10 +51,21 @@ class SessionRulesTest {
   }
 
   @Test
-  void corsAndTheSubprotocolAdmitHttpsPagesUnderTheDomainAtAnyDepth() {
+  void corsAndTheSubprotocolAdmitOnlyThePlatformsPrivatePages() {
     assertTrue(Sessions.admitsOrigin("https://landing.qits.example.com", DOMAIN));
-    assertTrue(Sessions.admitsOrigin("https://a.b.c.d.example.com", DOMAIN));
+    assertTrue(Sessions.admitsOrigin("https://qits.example.com", DOMAIN));
+    assertTrue(Sessions.admitsOrigin("https://CI.Qits.Example.com", DOMAIN));
     assertTrue(Sessions.admitsOrigin("https://example.com", DOMAIN));
+    // qits-3523: qits-public may be hostile; deeper names and other projects are no platform page.
+    assertFalse(Sessions.admitsOrigin("https://public.qits.example.com", DOMAIN));
+    assertFalse(Sessions.admitsOrigin("https://PUBLIC.qits.example.com", DOMAIN));
+    assertFalse(Sessions.admitsOrigin("https://public.qits.example.com:443", DOMAIN));
+    assertFalse(Sessions.admitsOrigin("https://x.public.qits.example.com", DOMAIN));
+    assertFalse(Sessions.admitsOrigin("https://a.b.c.d.example.com", DOMAIN));
+    assertFalse(Sessions.admitsOrigin("https://a.b.qits.example.com", DOMAIN));
+    assertFalse(Sessions.admitsOrigin("https://app.acme.example.com", DOMAIN));
+    assertFalse(Sessions.admitsOrigin("https://-x.qits.example.com", DOMAIN));
+    assertFalse(Sessions.admitsOrigin("https://null", DOMAIN));
     assertTrue(Sessions.admitsOrigin("https://landing.qits.example.com:8443", DOMAIN));
     assertFalse(Sessions.admitsOrigin("http://landing.qits.example.com", DOMAIN), "https only");
     assertFalse(Sessions.admitsOrigin("https://example.com.evil.example", DOMAIN));
@@ -100,6 +111,15 @@ class SessionRulesTest {
         Sessions.loginLocation(
             "https://idp.qits.example.com", "/idp/login", DOMAIN, "evil.example", "//evil.example"),
         "a foreign name falls back to the platform door, a foreign path to /");
+    assertEquals(
+        "https://idp.qits.example.com/idp/login?return_host=qits.example.com&return_path=%2Fx",
+        Sessions.loginLocation(
+            "https://idp.qits.example.com", "/idp/login", DOMAIN, "public.qits.example.com", "/x"),
+        "qits-3523: never back to qits-public's host");
+    assertEquals(
+        "https://idp.qits.example.com/idp/login?return_host=qits.example.com&return_path=%2Fx",
+        Sessions.loginLocation(
+            "https://idp.qits.example.com", "/idp/login", DOMAIN, "a.public.qits.example.com:443", "/x"));
   }
 
   @Test

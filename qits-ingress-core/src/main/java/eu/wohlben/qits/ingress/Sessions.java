@@ -189,12 +189,14 @@ public class Sessions {
   /**
    * {@code <login origin><login path>?return_host=…&return_path=…}. The return host is the
    * requested authority when it is a browser host under the domain, else the platform door {@code
-   * qits.<domain>}: an open-redirect guard.
+   * qits.<domain>}: an open-redirect guard. qits-public's host is never a return host.
    */
   static String loginLocation(
       String loginOrigin, String loginPath, String domain, String requestedAuthority, String uri) {
     String host = authority(requestedAuthority);
-    if (host == null || !underDomain(bare(host), domain, RETURN_HOST_LABELS)) {
+    if (host == null
+        || !underDomain(bare(host), domain, RETURN_HOST_LABELS)
+        || PlatformHosts.isPublic(bare(host), domain)) {
       host = "qits." + domain;
     }
     return loginOrigin
@@ -239,8 +241,10 @@ public class Sessions {
   }
 
   /**
-   * Whether a page at {@code origin} is under the domain, at any depth, over https: the pages
-   * that may send credentials (CORS) and offer the WebSocket bearer subprotocol.
+   * Whether a page at {@code origin} is a private page of the platform ({@link
+   * PlatformHosts#isPrivatePage}), over https: the pages that may send credentials (CORS), act on
+   * the session cookie and offer the WebSocket bearer subprotocol. qits-public's host, {@code
+   * null}, deeper names and other projects' hosts never are (qits-3523).
    */
   static boolean admitsOrigin(String origin, String domain) {
     if (origin == null || domain == null || domain.isEmpty()) {
@@ -251,7 +255,7 @@ public class Sessions {
       return false;
     }
     String host = authority(origin.substring(scheme.length()));
-    return host != null && underDomain(bare(host), domain, Integer.MAX_VALUE);
+    return host != null && PlatformHosts.isPrivatePage(bare(host), domain);
   }
 
   /**

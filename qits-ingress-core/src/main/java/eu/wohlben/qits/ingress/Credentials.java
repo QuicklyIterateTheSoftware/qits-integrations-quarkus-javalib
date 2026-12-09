@@ -508,8 +508,13 @@ public class Credentials {
   public void challenge(HttpServerRequest request, String reason) {
     String authority = authority(request);
     LOG.debugf("401 on %s%s: %s", authority, request.path(), reason);
+    // qits-public's name is never a realm: no client is sent there to log in (qits-3523).
+    boolean onPublicHost = PlatformHosts.isPublic(Sessions.bare(authority), idp.domain());
+    if (onPublicHost) {
+      authority = "qits";
+    }
     String bearer =
-        config.dockerRealm()
+        config.dockerRealm() && !onPublicHost
             ? bearerChallenge(scheme(request), authority, reason)
             : plainBearerChallenge(authority, reason);
     var response = request.response().setStatusCode(401);

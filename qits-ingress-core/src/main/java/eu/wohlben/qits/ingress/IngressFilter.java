@@ -31,7 +31,7 @@ import org.jboss.logging.Logger;
  *   <li>it carries none, its path is one of {@code qits.ingress.session-paths}, and its {@code
  *       qits-session} cookie is live at idp. A WebSocket upgrade or a write (any method but GET,
  *       HEAD, OPTIONS) that relies on the cookie also needs its page ({@code Origin}, else {@code
- *       Referer}) under the domain, or it gets 403.
+ *       Referer}) a private platform page ({@link PlatformHosts}), or it gets 403.
  * </ol>
  *
  * <p>Anonymous paths match exactly, or by a declared {@code /prefix/*} on a segment boundary, and
@@ -279,7 +279,7 @@ public class IngressFilter {
   /**
    * Whether a request that relies on its session cookie alone may act on it. A safe read (GET,
    * HEAD, OPTIONS) may. A WebSocket upgrade or any other method may only when its page, the
-   * {@code Origin} or else the {@code Referer}'s origin, is under the domain by the CORS rule.
+   * {@code Origin} or else the {@code Referer}'s origin, is a private platform page by the CORS rule.
    * Loopback pages never count: a cookie is the browser's, not the page's (cross-site request
    * forgery and WebSocket hijacking).
    */
