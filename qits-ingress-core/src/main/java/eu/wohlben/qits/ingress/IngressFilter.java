@@ -230,7 +230,7 @@ public class IngressFilter {
                   + " domain.\n");
       return;
     }
-    Future<Sessions.Session> introspected = sessions.introspect(cookie);
+    Future<Sessions.Session> introspected = onOwnContext(sessions.introspect(cookie));
     introspected
         .onSuccess(
             session -> {
@@ -252,7 +252,7 @@ public class IngressFilter {
     // Read BEFORE the check, which rewrites an accepted Basic or opaque token into the Bearer JWT
     // it stood for: only a JWT the caller itself presented can make it a service bearer.
     String presented = request.getHeader(HttpHeaders.AUTHORIZATION);
-    Future<String> checked = credentials.check(request);
+    Future<String> checked = onOwnContext(credentials.check(request));
     checked
         .onSuccess(
             rejection -> {
@@ -274,6 +274,16 @@ public class IngressFilter {
               LOG.errorf(failure, "could not check a credential");
               credentials.challenge(request, "the credential could not be checked");
             });
+  }
+
+  /**
+   * {@code answer}, completed on this request's own Vert.x context, so whatever continues the
+   * request (the service's handlers, its request scope) runs there and nowhere else, whichever
+   * context the answer was settled on (qits-3602). An answer already settled on this context, as on
+   * every warm path, continues at once, as before.
+   */
+  private static <T> Future<T> onOwnContext(Future<T> answer) {
+    return IdpKeys.onCallersContext(answer);
   }
 
   /**
