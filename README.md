@@ -2382,10 +2382,15 @@ Without a claim file, with `claims: []`, or with `qits.public.enabled=false`, it
 | `qits.public.max-body-bytes` | `10485760` (10 MiB) | One body; over it: 413. |
 | `qits.public.header-timeout` | `10s` | The wait for the head; then the stream is reset. |
 | `qits.public.body-timeout` | `60s` | The wait for the body, after the head; then reset. |
-| `qits.public.idle-timeout` | `60s` | No byte moving either way; then reset. |
+| `qits.public.idle-timeout` | `60s` | No byte moving either way, a write that makes no progress included; then reset. |
+| `qits.public.max-request-duration` | `5m` | Every request ends this long after it came, the answer included: qits-public's `QITS_PUBLIC_MAX_REQUEST_DURATION` default. |
 | `qits.public.max-streams` | `64` | Streams served at a time, over every session. |
 
 No bound can be turned off: `0`, a negative number or an unreadable value refuses the start.
+
+So the longest answer is 5 minutes, and it must move a byte at least every 60 s: an event stream
+sends a comment line (`:\n\n`) more often than that. Upgrades are refused (400), so a WebSocket
+cannot pass the client. The Go client has the same numbers.
 
 Every default is in code; the module ships no defaults file, so in both builds the service's own
 line wins (`NativeResolutionTest`). Durations are parsed by the module (`500ms`, `5s`, `2m`,

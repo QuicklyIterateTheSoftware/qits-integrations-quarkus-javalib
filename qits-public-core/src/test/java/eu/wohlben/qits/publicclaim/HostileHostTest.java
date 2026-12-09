@@ -1025,6 +1025,48 @@ class HostileHostTest {
     assertEquals(0, honest.yamux.refused());
   }
 
+  /**
+   * Sixth review: an answer that keeps moving (an event stream) outlives the idle timeout, and ends
+   * at the maximum request duration, as on qits-public and in the Go client.
+   */
+  @Test
+  void aStreamedAnswerRunsUntilTheMaxRequestDuration() throws Exception {
+    service.createContext(
+        "/svc/api/public/events",
+        exchange -> {
+          exchange.sendResponseHeaders(200, 0);
+          try (java.io.OutputStream out = exchange.getResponseBody()) {
+            while (true) {
+              out.write("data: tick\n\n".getBytes(StandardCharsets.US_ASCII));
+              out.flush();
+              Thread.sleep(50);
+            }
+          } catch (IOException | InterruptedException ended) {
+            // the client cut the answer
+          }
+        });
+    guard = new Guard(null, null, 0, 0, null, null, Duration.ofMillis(300), 0, Duration.ofMillis(1500));
+    Yamux y = claimed();
+    Yamux.Stream s = y.open();
+    byte[] b = get("/svc/api/public/events").getBytes(StandardCharsets.US_ASCII);
+    s.write(b, 0, b.length);
+    long start = System.nanoTime();
+    java.io.InputStream in = s.input();
+    byte[] buf = new byte[4096];
+    Thread reader = Thread.ofVirtual().start(() -> {
+      try {
+        while (in.read(buf) >= 0) {
+          // keep reading
+        }
+      } catch (IOException ended) {
+        // reset at the end
+      }
+    });
+    assertTrue(reader.join(Duration.ofSeconds(5)), "the answer outlived the maximum request duration");
+    long took = (System.nanoTime() - start) / 1_000_000;
+    assertTrue(took >= 1000 && took <= 2500, "the answer ended after " + took + " ms; want about 1.5 s");
+  }
+
   static int streamsOf(Yamux y) throws Exception {
     java.lang.reflect.Field f = Yamux.class.getDeclaredField("streams");
     f.setAccessible(true);

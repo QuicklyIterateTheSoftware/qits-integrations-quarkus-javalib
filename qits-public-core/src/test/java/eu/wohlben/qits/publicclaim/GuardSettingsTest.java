@@ -39,6 +39,7 @@ class GuardSettingsTest {
     assertEquals(Guard.DEFAULT_MAX_BODY_BYTES, g.maxBodyBytes());
     assertEquals(Guard.DEFAULT_MAX_STREAMS, g.maxStreams());
     assertEquals(Guard.DEFAULT_IDLE_TIMEOUT, g.idleTimeout());
+    assertEquals(Guard.DEFAULT_MAX_REQUEST_DURATION, g.maxRequestDuration());
   }
 
   @Test
@@ -66,6 +67,7 @@ class GuardSettingsTest {
             Map.of("qits.public.max-streams", "0"),
             Map.of("qits.public.max-header-bytes", "lots"),
             Map.of("qits.public.idle-timeout", "0s"),
+            Map.of("qits.public.max-request-duration", "0s"),
             Map.of("qits.public.extra-headers", "X-Qits-User"),
             Map.of("qits.public.extra-headers", "*"),
             Map.of("qits.public.target-host", "10.0.0.5"),

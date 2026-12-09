@@ -18,6 +18,8 @@ import java.util.regex.Pattern;
  * @param bodyTimeout the wait for the body, after the headers
  * @param idleTimeout a stream on which no byte moved either way for this long is cut
  * @param maxStreams streams served at a time, over every session
+ * @param maxRequestDuration every request ends this long after it came, the answer included (event
+ *     streams too); qits-public's {@code QITS_PUBLIC_MAX_REQUEST_DURATION} default
  */
 public record Guard(
     String publicHost,
@@ -27,7 +29,8 @@ public record Guard(
     Duration headerTimeout,
     Duration bodyTimeout,
     Duration idleTimeout,
-    int maxStreams) {
+    int maxStreams,
+    Duration maxRequestDuration) {
 
   public static final int DEFAULT_MAX_HEADER_BYTES = 16 * 1024;
   public static final long DEFAULT_MAX_BODY_BYTES = 10L * 1024 * 1024;
@@ -35,6 +38,7 @@ public record Guard(
   public static final Duration DEFAULT_BODY_TIMEOUT = Duration.ofSeconds(60);
   public static final Duration DEFAULT_IDLE_TIMEOUT = Duration.ofSeconds(60);
   public static final int DEFAULT_MAX_STREAMS = 64;
+  public static final Duration DEFAULT_MAX_REQUEST_DURATION = Duration.ofMinutes(5);
 
   /** The claimed prefix the request matched; set by the client on every public request. */
   public static final String PREFIX_HEADER = "X-Qits-Public-Prefix";
@@ -92,11 +96,27 @@ public record Guard(
     bodyTimeout = duration("body-timeout", bodyTimeout, DEFAULT_BODY_TIMEOUT);
     idleTimeout = duration("idle-timeout", idleTimeout, DEFAULT_IDLE_TIMEOUT);
     maxStreams = positive("max-streams", maxStreams, DEFAULT_MAX_STREAMS);
+    maxRequestDuration =
+        duration("max-request-duration", maxRequestDuration, DEFAULT_MAX_REQUEST_DURATION);
+  }
+
+  /** Every bound but the request duration given; that one at its default. */
+  public Guard(
+      String publicHost,
+      List<String> extraHeaders,
+      int maxHeaderBytes,
+      long maxBodyBytes,
+      Duration headerTimeout,
+      Duration bodyTimeout,
+      Duration idleTimeout,
+      int maxStreams) {
+    this(publicHost, extraHeaders, maxHeaderBytes, maxBodyBytes, headerTimeout, bodyTimeout,
+        idleTimeout, maxStreams, null);
   }
 
   /** Every bound at its default. */
   public static Guard defaults(String publicHost) {
-    return new Guard(publicHost, null, 0, 0, null, null, null, 0);
+    return new Guard(publicHost, null, 0, 0, null, null, null, 0, null);
   }
 
   private static int positive(String name, int v, int def) {

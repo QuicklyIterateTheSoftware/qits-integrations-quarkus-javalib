@@ -48,6 +48,8 @@ final class PublicExchange {
 
   private volatile long lastActivity = System.nanoTime();
   private volatile long phaseDeadline;
+  /** Every request ends then, the answer included. */
+  private volatile long requestEnd;
   private volatile boolean finished;
   private volatile Socket local;
 
@@ -90,6 +92,7 @@ final class PublicExchange {
 
   /** Serves the one request; never throws. */
   void run() {
+    requestEnd = System.nanoTime() + guard.maxRequestDuration().toNanos();
     phaseDeadline = System.nanoTime() + guard.headerTimeout().toNanos();
     Thread watchdog = Thread.ofVirtual().name("qits-public-watchdog").start(this::watch);
     try {
@@ -109,12 +112,16 @@ final class PublicExchange {
     }
   }
 
-  /** Cuts the stream at the phase deadline or when nothing moved for the idle timeout. */
+  /**
+   * Cuts the stream at the phase deadline, when nothing moved either way for the idle timeout (a
+   * write with no progress included), or at the request's maximum duration.
+   */
   private void watch() {
     long idle = guard.idleTimeout().toNanos();
     while (!finished) {
       long now = System.nanoTime();
-      long wait = Math.min(phaseDeadline - now, lastActivity + idle - now);
+      long wait =
+          Math.min(Math.min(phaseDeadline - now, lastActivity + idle - now), requestEnd - now);
       if (wait <= 0) {
         stream.reset();
         Socket l = local;
