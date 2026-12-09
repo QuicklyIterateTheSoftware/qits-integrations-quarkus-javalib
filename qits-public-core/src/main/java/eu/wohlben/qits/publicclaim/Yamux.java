@@ -36,8 +36,9 @@ import java.util.function.Consumer;
  * <p>The peer is not trusted (qits-3523): a data frame longer than the window ends the session
  * before anything is allocated, a window update that would overflow ends it, and at most {@value
  * #ACCEPT_BACKLOG} opened streams wait to be accepted; one more is reset at once, as Go's
- * AcceptBacklog does. All streams together buffer at most {@value #MAX_SESSION_BUFFER} bytes; one
- * more ends the session.
+ * AcceptBacklog does. Bytes not yet read are bounded by a {@link Budget}; a frame past it resets
+ * its own stream. A fault one stream can cause resets that stream; only a fault of the peer
+ * itself (a protocol error, a ping flood, not reading) ends the session.
  *
  * Blocking I/O on virtual threads: one reader thread per session; writers write under a lock.
  */
@@ -55,8 +56,44 @@ public final class Yamux implements Closeable {
   static final int WINDOW = 256 * 1024;
   static final int ACCEPT_BACKLOG = 64;
 
-  /** All streams of a session together buffer at most this many bytes; past it the session ends. */
-  static final long MAX_SESSION_BUFFER = 8L * 1024 * 1024;
+  /**
+   * The default budget of bytes received and not yet read, over all streams that share it: a data
+   * frame that would pass it resets its own stream, never the session. The claim client shares one
+   * budget of {@code maxStreams} windows across its sessions, so the streams it serves always fit.
+   */
+  static final long DEFAULT_BUDGET = 64L * WINDOW;
+
+  /** Bytes received and not yet read, shared by the streams of one or more sessions. */
+  static final class Budget {
+    final long limit;
+    final java.util.concurrent.atomic.AtomicLong used = new java.util.concurrent.atomic.AtomicLong();
+
+    Budget(long limit) {
+      if (limit < WINDOW) {
+        throw new IllegalArgumentException("a budget of " + limit + " bytes holds no window");
+      }
+      this.limit = limit;
+    }
+
+    /** Takes n bytes, or nothing and false when they do not fit. */
+    boolean take(int n) {
+      long now;
+      do {
+        now = used.get();
+        if (now + n > limit) {
+          return false;
+        }
+      } while (!used.compareAndSet(now, now + n));
+      return true;
+    }
+
+    void give(int n) {
+      used.addAndGet(-n);
+    }
+  }
+
+  /** Control frames (pongs, resets) waiting for the writer; a full queue means a peer not reading. */
+  static final int CONTROL_QUEUE = 1024;
 
   /** Ping requests the peer may send per second, and the burst; above them the session ends. */
   static final int PINGS_PER_SECOND = 5;
@@ -64,8 +101,9 @@ public final class Yamux implements Closeable {
 
   /**
    * A stream whose data frames are more than this many and carry fewer than {@link
-   * #MIN_BYTES_PER_FRAME} bytes on average ends the session: a peer slicing its data into tiny
-   * frames only to cost work here.
+   * #MIN_BYTES_PER_FRAME} bytes on average is reset: a peer slicing its data into tiny frames only
+   * to cost work here. Only that stream: an anonymous client can make qits-public send small frames
+   * (a chunked body in 1-byte chunks), and it must not cut the other users of the service.
    */
   static final int SMALL_FRAME_GRACE = 1024;
   static final int MIN_BYTES_PER_FRAME = 32;
@@ -78,9 +116,8 @@ public final class Yamux implements Closeable {
   private final Closeable transport;
   private final Map<Integer, Stream> streams = new ConcurrentHashMap<>();
   private final LinkedBlockingQueue<Stream> accepts = new LinkedBlockingQueue<>();
-  /** Bytes buffered by all streams together, unread. */
-  private final java.util.concurrent.atomic.AtomicLong buffered =
-      new java.util.concurrent.atomic.AtomicLong();
+  /** Bytes received and not yet read, of this session and any it shares the budget with. */
+  private final Budget budget;
   private final Object writeLock = new Object();
   private final Object idLock = new Object();
   private int nextId;
@@ -93,9 +130,9 @@ public final class Yamux implements Closeable {
   private final Consumer<Yamux> onEnd;
   /** The frame body buffer of the reader thread: one per session, not one per frame. */
   private final byte[] frameBody = new byte[WINDOW];
-  /** Ping ids to answer; the reader never writes a pong itself. */
-  private final java.util.concurrent.ArrayBlockingQueue<Integer> pongs =
-      new java.util.concurrent.ArrayBlockingQueue<>(PING_BURST);
+  /** Control frames to write ({type, flags, id, length}); the reader never writes one itself. */
+  private final java.util.concurrent.ArrayBlockingQueue<int[]> control =
+      new java.util.concurrent.ArrayBlockingQueue<>(CONTROL_QUEUE);
   private double pingTokens = PING_BURST;
   private long pingLast = System.nanoTime();
   /** When the write in progress started, or 0. */
@@ -112,13 +149,25 @@ public final class Yamux implements Closeable {
    */
   public Yamux(
       InputStream in, OutputStream out, Closeable transport, boolean client, Consumer<Yamux> onEnd) {
+    this(in, out, transport, client, onEnd, new Budget(DEFAULT_BUDGET));
+  }
+
+  /** A session whose streams share the given budget of bytes not yet read. */
+  Yamux(
+      InputStream in,
+      OutputStream out,
+      Closeable transport,
+      boolean client,
+      Consumer<Yamux> onEnd,
+      Budget budget) {
+    this.budget = budget;
     this.in = new DataInputStream(in);
     this.out = out;
     this.transport = transport;
     this.nextId = client ? 1 : 2;
     this.onEnd = onEnd == null ? s -> {} : onEnd;
     this.reader = Thread.ofVirtual().name("qits-public-yamux").start(this::readLoop);
-    Thread.ofVirtual().name("qits-public-yamux-pong").start(this::pongLoop);
+    Thread.ofVirtual().name("qits-public-yamux-control").start(this::controlLoop);
     Thread.ofVirtual().name("qits-public-yamux-writes").start(this::writeWatch);
   }
 
@@ -127,22 +176,32 @@ public final class Yamux implements Closeable {
     writeTimeoutNanos = d.toNanos();
   }
 
-  /** Answers pings off the reader thread, so a peer that stops reading cannot stall reading. */
-  private void pongLoop() {
+  /**
+   * Writes control frames off the reader thread, so a peer that stops reading cannot stall
+   * reading.
+   */
+  private void controlLoop() {
     while (!closed) {
-      Integer id;
+      int[] f;
       try {
-        id = pongs.poll(1, TimeUnit.SECONDS);
+        f = control.poll(1, TimeUnit.SECONDS);
       } catch (InterruptedException e) {
         return;
       }
-      if (id != null) {
+      if (f != null) {
         try {
-          frame(PING, ACK, 0, id, null, 0);
+          frame((byte) f[0], f[1], f[2], f[3], null, 0);
         } catch (IOException e) {
           return;
         }
       }
+    }
+  }
+
+  /** Queues a control frame; a peer that lets the queue fill is not reading, and ends here. */
+  private void queue(byte type, int flags, int id, int length) throws IOException {
+    if (!control.offer(new int[] {type, flags, id, length})) {
+      throw new IOException("the peer does not read: " + CONTROL_QUEUE + " control frames wait");
     }
   }
 
@@ -303,10 +362,11 @@ public final class Yamux implements Closeable {
               long now = System.nanoTime();
               pingTokens = Math.min(PING_BURST, pingTokens + (now - pingLast) / 1e9 * PINGS_PER_SECOND);
               pingLast = now;
-              if (pingTokens < 1 || !pongs.offer(length)) {
+              if (pingTokens < 1) {
                 throw new IOException("the peer sent pings faster than allowed");
               }
               pingTokens--;
+              queue(PING, ACK, 0, length);
             } else if ((flags & ACK) != 0) {
               CountDownLatch answered = pings.get(length);
               if (answered != null) {
@@ -353,7 +413,7 @@ public final class Yamux implements Closeable {
       in.readFully(frameBody, 0, length);
     }
     if (refused) {
-      frame(WINDOW_UPDATE, RST, id, 0, null, 0);
+      queue(WINDOW_UPDATE, RST, id, 0);
       return;
     }
     if (s == null) {
@@ -362,7 +422,12 @@ public final class Yamux implements Closeable {
     if (type == WINDOW_UPDATE) {
       s.grow(length);
     } else if (type == DATA) {
-      s.receive(frameBody, length);
+      String fault = s.receive(frameBody, length);
+      if (fault != null) {
+        // One stream's fault resets that stream only.
+        s.resetFromReader();
+        return;
+      }
     }
     s.flags(flags);
   }
@@ -429,7 +494,7 @@ public final class Yamux implements Closeable {
         System.arraycopy(ring, head, b, off, n);
         head = (head + n) % ring.length;
         bufferedBytes -= n;
-        session.buffered.addAndGet(-n);
+        session.budget.give(n);
         if (bufferedBytes == 0) {
           head = 0;
         }
@@ -503,11 +568,12 @@ public final class Yamux implements Closeable {
     /** Aborts: RST, the peer's read fails. */
     public void reset() {
       synchronized (this) {
+        drop();
         if (state == State.CLOSED || state == State.RESET) {
+          session.forget(this);
           return;
         }
         state = State.RESET;
-        drop();
         session.forget(this);
         notifyAll();
       }
@@ -542,23 +608,25 @@ public final class Yamux implements Closeable {
       session.frame(WINDOW_UPDATE, flags, id, delta, null, 0);
     }
 
-    synchronized void receive(byte[] body, int length) throws IOException {
+    /**
+     * Buffers a data frame. Returns why the stream must be reset, or null. Throws only for a
+     * protocol fault of the peer itself (a frame past the window), which ends the session.
+     */
+    synchronized String receive(byte[] body, int length) throws IOException {
       dataFrames++;
       dataBytes += length;
       if (dataFrames > SMALL_FRAME_GRACE && dataBytes < dataFrames * MIN_BYTES_PER_FRAME) {
-        throw new IOException(
-            "stream " + id + " got " + dataFrames + " data frames for " + dataBytes + " bytes");
+        return dataFrames + " data frames for " + dataBytes + " bytes";
       }
       if (discard || length == 0) {
-        return;
+        return null;
       }
       if (length > recvWindow) {
         throw new IOException("stream " + id + " overran its window");
       }
       recvWindow -= length;
-      long total = session.buffered.addAndGet(length);
-      if (total > MAX_SESSION_BUFFER) {
-        throw new IOException("the session buffers " + total + " bytes, more than " + MAX_SESSION_BUFFER);
+      if (!session.budget.take(length)) {
+        return "the budget of " + session.budget.limit + " unread bytes is spent";
       }
       int need = bufferedBytes + length;
       if (need > ring.length) {
@@ -577,6 +645,22 @@ public final class Yamux implements Closeable {
       System.arraycopy(body, first, ring, 0, length - first);
       bufferedBytes += length;
       notifyAll();
+      return null;
+    }
+
+    /** Resets on the reader thread: drops, forgets and queues the RST, never writes itself. */
+    void resetFromReader() throws IOException {
+      synchronized (this) {
+        drop();
+        boolean already = state == State.RESET;
+        state = State.RESET;
+        session.forget(this);
+        notifyAll();
+        if (already) {
+          return;
+        }
+      }
+      session.queue(WINDOW_UPDATE, RST, id, 0);
     }
 
     /** Copies the buffered bytes, in order, to the start of to. */
@@ -614,6 +698,7 @@ public final class Yamux implements Closeable {
       }
       if ((flags & RST) != 0) {
         state = State.RESET;
+        drop();
         session.forget(this);
       }
       notifyAll();
@@ -623,7 +708,7 @@ public final class Yamux implements Closeable {
     private synchronized void drop() {
       discard = true;
       ring = new byte[0];
-      session.buffered.addAndGet(-bufferedBytes);
+      session.budget.give(bufferedBytes);
       bufferedBytes = 0;
       head = 0;
     }
@@ -632,6 +717,7 @@ public final class Yamux implements Closeable {
       if (state != State.CLOSED) {
         state = State.RESET;
       }
+      drop();
       notifyAll();
     }
 

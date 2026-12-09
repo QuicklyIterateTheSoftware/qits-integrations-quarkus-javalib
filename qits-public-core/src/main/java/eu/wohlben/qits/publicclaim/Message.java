@@ -151,7 +151,7 @@ public record Message(
 
     void expect(char c) {
       if (!peek(c)) {
-        throw new IllegalArgumentException("expected '" + c + "' at " + i + " in " + s);
+        throw new IllegalArgumentException("expected '" + c + "' at " + i);
       }
       i++;
     }
@@ -166,13 +166,13 @@ public record Message(
 
     void end() {
       if (i != s.length()) {
-        throw new IllegalArgumentException("trailing text in " + s);
+        throw new IllegalArgumentException("trailing text at " + i);
       }
     }
 
     String nul() {
       if (!s.startsWith("null", i)) {
-        throw new IllegalArgumentException("expected a string at " + i + " in " + s);
+        throw new IllegalArgumentException("expected a string at " + i);
       }
       i += 4;
       return null;
@@ -195,7 +195,7 @@ public record Message(
       StringBuilder b = new StringBuilder();
       while (true) {
         if (i >= s.length()) {
-          throw new IllegalArgumentException("an unended string in " + s);
+          throw new IllegalArgumentException("an unended string at " + i);
         }
         char c = s.charAt(i++);
         if (c == '"') {
@@ -204,6 +204,9 @@ public record Message(
         if (c != '\\') {
           b.append(c);
           continue;
+        }
+        if (i >= s.length()) {
+          throw new IllegalArgumentException("an unended escape at " + i);
         }
         char e = s.charAt(i++);
         switch (e) {
@@ -214,10 +217,21 @@ public record Message(
           case 'b' -> b.append('\b');
           case 'f' -> b.append('\f');
           case 'u' -> {
-            b.append((char) Integer.parseInt(s.substring(i, i + 4), 16));
+            if (i + 4 > s.length()) {
+              throw new IllegalArgumentException("an unended \\u escape at " + i);
+            }
+            int v = 0;
+            for (int k = 0; k < 4; k++) {
+              int d = Character.digit(s.charAt(i + k), 16);
+              if (d < 0 || s.charAt(i + k) > 'f') {
+                throw new IllegalArgumentException("a bad \\u escape at " + i);
+              }
+              v = v * 16 + d;
+            }
+            b.append((char) v);
             i += 4;
           }
-          default -> throw new IllegalArgumentException("a bad escape in " + s);
+          default -> throw new IllegalArgumentException("a bad escape at " + (i - 1));
         }
       }
     }

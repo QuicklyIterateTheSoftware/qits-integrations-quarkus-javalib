@@ -146,6 +146,10 @@ public final class PublicClaimClient {
    * again does not get a fresh cap per session.
    */
   private final StreamGate gate;
+  /** Bytes received and not yet read, shared by every session; served streams always fit. */
+  private final Yamux.Budget budget;
+  /** Warnings about what qits-public wrote: at most one a second. */
+  private final HostWarnings hostWarnings = new HostWarnings();
 
   /** Live sessions at most: the current one and one that serves on after its goaway. */
   static final int MAX_SESSIONS = 2;
@@ -157,6 +161,8 @@ public final class PublicClaimClient {
   public PublicClaimClient(Options options) {
     this.options = options;
     this.gate = new StreamGate(options.guard().maxStreams(), options.guard().streamsPerSecond());
+    // A full window for every stream served and one for each session's control stream.
+    this.budget = new Yamux.Budget((long) (options.guard().maxStreams() + MAX_SESSIONS) * Yamux.WINDOW);
     try {
       TrustManager trust = options.trustManager();
       if (trust == null) {
@@ -226,7 +232,14 @@ public final class PublicClaimClient {
     Duration backoff = options.firstBackoff();
     while (!stopping.get()) {
       long started = System.nanoTime();
-      Outcome outcome = session();
+      Outcome outcome;
+      try {
+        outcome = session();
+      } catch (RuntimeException e) {
+        // Whatever qits-public sent, the client dials again.
+        LOG.warnf("the session with qits-public failed: %s", HostWarnings.clean(e.toString()));
+        outcome = Outcome.FAILED;
+      }
       if (stopping.get()) {
         return;
       }
@@ -269,7 +282,8 @@ public final class PublicClaimClient {
     Live live = new Live();
     try {
       live.yamux =
-          new Yamux(socket.getInputStream(), socket.getOutputStream(), socket, true, y -> live.ended());
+          new Yamux(
+              socket.getInputStream(), socket.getOutputStream(), socket, true, y -> live.ended(), budget);
       live.control = live.yamux.open();
       sessions.add(live);
       capSessions(live);
@@ -308,7 +322,7 @@ public final class PublicClaimClient {
         try {
           m = Message.parse(line);
         } catch (IllegalArgumentException e) {
-          LOG.warnf("qits-public sent an unreadable control line: %s", e.getMessage());
+          hostWarnings.warn("qits-public sent an unreadable control line: %s", e.getMessage());
           continue;
         }
         switch (String.valueOf(m.op())) {
@@ -316,13 +330,15 @@ public final class PublicClaimClient {
             live.claimed = true;
             timer.interrupt();
             claims.incrementAndGet();
-            LOG.infof("qits-public granted %s (task %s)", m.prefixes(), m.task());
+            LOG.infof(
+                "qits-public granted %s (task %s)",
+                HostWarnings.clean(String.valueOf(m.prefixes())), HostWarnings.clean(m.task()));
           }
           case Message.REFUSED -> {
             timer.interrupt();
-            LOG.warnf(
-                "qits-public refused the claim: %s%s",
-                m.reason(), m.prefix() == null ? "" : " (" + m.prefix() + ")");
+            hostWarnings.warn(
+                "qits-public refused the claim: %s",
+                m.reason() + (m.prefix() == null ? "" : " (" + m.prefix() + ")"));
             live.yamux.close();
             return Outcome.FAILED;
           }
@@ -331,8 +347,8 @@ public final class PublicClaimClient {
             Thread.ofVirtual().start(() -> drainControl(live, lines));
             return Outcome.GOAWAY;
           }
-          case Message.REVOKED -> LOG.warnf("qits-public revoked %s", m.prefix());
-          default -> LOG.debugf("qits-public sent an unknown control op %s", m.op());
+          case Message.REVOKED -> hostWarnings.warn("qits-public revoked %s", m.prefix());
+          default -> LOG.debugf("qits-public sent an unknown control op %s", HostWarnings.clean(m.op()));
         }
       }
     } catch (IOException e) {
@@ -342,7 +358,9 @@ public final class PublicClaimClient {
     }
     live.yamux.close();
     if (live.claimed && !stopping.get()) {
-      LOG.warnf("the session with qits-public was lost; dialling again");
+      LOG.warnf(
+          "the session with qits-public was lost (%s); dialling again",
+          HostWarnings.clean(String.valueOf(live.yamux.cause())));
     }
     return live.claimed ? Outcome.CLAIMED_THEN_LOST : Outcome.FAILED;
   }

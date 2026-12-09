@@ -45,6 +45,9 @@ final class FakePublic implements AutoCloseable {
   final List<Yamux> claimed = new CopyOnWriteArrayList<>();
   /** While set, every granted claim is followed at once by goaway: a host that makes clients redial. */
   volatile boolean goawayOnClaim;
+  /** One raw control line sent after the next "claimed", then cleared. */
+  final java.util.concurrent.atomic.AtomicReference<String> rawAfterClaim =
+      new java.util.concurrent.atomic.AtomicReference<>();
   /** While set, the sessions write nothing: a peer gone silent. */
   final java.util.concurrent.atomic.AtomicBoolean mute = new java.util.concurrent.atomic.AtomicBoolean();
 
@@ -133,6 +136,11 @@ final class FakePublic implements AutoCloseable {
             send(control, new Message("claimed", m.prefixes(), null, null, "fake-" + port(), null, null, null));
             if (goawayOnClaim) {
               send(control, Message.of(Message.GOAWAY));
+            }
+            String rawLine = rawAfterClaim.getAndSet(null);
+            if (rawLine != null) {
+              byte[] b = (rawLine + "\n").getBytes(StandardCharsets.UTF_8);
+              control.write(b, 0, b.length);
             }
           }
         } else if (Message.RELEASE.equals(m.op())) {

@@ -585,48 +585,152 @@ class HostileHostTest {
     out.write(f.array());
   }
 
+  /** Reads the frames the client wrote so far: {type, flags, id, length} each. */
+  static List<int[]> framesFrom(PipedSession p) {
+    byte[] all;
+    synchronized (p.fromClient) {
+      all = p.fromClient.toByteArray();
+    }
+    List<int[]> out = new ArrayList<>();
+    ByteBuffer b = ByteBuffer.wrap(all);
+    while (b.remaining() >= 12) {
+      b.get();
+      int type = b.get();
+      int flags = b.getShort() & 0xffff;
+      int id = b.getInt();
+      int length = b.getInt();
+      out.add(new int[] {type, flags, id, length});
+      if (type == Yamux.DATA) {
+        b.position(b.position() + length);
+      }
+    }
+    return out;
+  }
+
+  static boolean resetSent(PipedSession p, int id) {
+    return framesFrom(p).stream().anyMatch(f -> f[0] == Yamux.WINDOW_UPDATE && (f[1] & Yamux.RST) != 0 && f[2] == id);
+  }
+
+  /** Bytes received and not yet read, whatever the version calls the counter. */
+  static long unread(Yamux y) throws Exception {
+    try {
+      java.lang.reflect.Field f = Yamux.class.getDeclaredField("budget");
+      f.setAccessible(true);
+      Object budget = f.get(y);
+      java.lang.reflect.Field used = budget.getClass().getDeclaredField("used");
+      used.setAccessible(true);
+      return ((java.util.concurrent.atomic.AtomicLong) used.get(budget)).get();
+    } catch (NoSuchFieldException e) {
+      java.lang.reflect.Field f = Yamux.class.getDeclaredField("buffered");
+      f.setAccessible(true);
+      return ((java.util.concurrent.atomic.AtomicLong) f.get(y)).get();
+    }
+  }
+
   /**
-   * Third review: data for streams nobody accepted is bounded per session. A host that opens many
-   * streams with full windows and stops reading ends the session long before the windows add up.
+   * Fourth review: a chunked body in 1-byte chunks, which qits-public forwards as one small frame
+   * per chunk, resets that stream only; the session and its other streams live on.
    */
   @Test
-  void bufferedDataIsBoundedPerSession() throws Exception {
+  void tinyFramesResetOnlyTheirStream() throws Exception {
     PipedSession p = new PipedSession();
-    byte[] data = new byte[Yamux.WINDOW];
-    int sent = 0;
-    try {
-      for (int i = 0; i < 200 && !p.yamux.isClosed(); i++) {
-        frame(p.peerOut, Yamux.DATA, Yamux.SYN, 2 + 2 * i, data.length);
-        p.peerOut.write(data);
-        p.peerOut.flush();
-        sent++;
-      }
-    } catch (IOException ended) {
-      // the session closed its end
+    frame(p.peerOut, Yamux.WINDOW_UPDATE, Yamux.SYN, 2, 0);
+    frame(p.peerOut, Yamux.WINDOW_UPDATE, Yamux.SYN, 4, 0);
+    for (int i = 0; i < 4 * Yamux.SMALL_FRAME_GRACE; i++) {
+      frame(p.peerOut, Yamux.DATA, 0, 2, 6);
+      p.peerOut.write("1\r\nx\r\n".getBytes(StandardCharsets.US_ASCII));
     }
-    PublicClaimClientTest.eventually("the session ended", p.yamux::isClosed);
-    assertTrue(String.valueOf(p.yamux.cause()).contains("buffers"), String.valueOf(p.yamux.cause()));
-    assertTrue((long) sent * Yamux.WINDOW <= Yamux.MAX_SESSION_BUFFER + 8L * Yamux.WINDOW, "sent " + sent);
+    frame(p.peerOut, Yamux.DATA, 0, 4, 5);
+    p.peerOut.write("hello".getBytes(StandardCharsets.US_ASCII));
+    p.peerOut.flush();
+    Yamux.Stream s2 = p.yamux.accept();
+    Yamux.Stream s4 = p.yamux.accept();
+    assertEquals(4, s4.id());
+    assertEquals("hello", new String(s4.input().readNBytes(5), StandardCharsets.US_ASCII));
+    PublicClaimClientTest.eventually("stream 2 reset", () -> resetSent(p, 2));
+    assertFalse(p.yamux.isClosed(), String.valueOf(p.yamux.cause()));
+    assertFalse(resetSent(p, 4));
+    s2.finish();
+    assertEquals(0, unread(p.yamux));
   }
+
+  /**
+   * Fourth review: 48 uploads nobody reads yet fit; past the budget only the overrunning stream is
+   * reset, and the session lives on.
+   */
+  @Test
+  void theBudgetResetsTheOverrunningStreamOnly() throws Exception {
+    PipedSession p = new PipedSession();
+    List<Yamux.Stream> held = new CopyOnWriteArrayList<>();
+    Thread.ofVirtual().start(() -> {
+      try {
+        Yamux.Stream st;
+        while ((st = p.yamux.accept()) != null) {
+          held.add(st); // accepted, never read: a slow upload
+        }
+      } catch (IOException ignored) {
+        // ended
+      }
+    });
+    byte[] data = new byte[Yamux.WINDOW];
+    for (int i = 0; i < 48; i++) {
+      frame(p.peerOut, Yamux.DATA, Yamux.SYN, 2 + 2 * i, data.length);
+      p.peerOut.write(data);
+      p.peerOut.flush();
+    }
+    PublicClaimClientTest.eventually("48 windows buffered", () -> {
+      try {
+        return unread(p.yamux) == 48L * Yamux.WINDOW;
+      } catch (Exception e) {
+        return false;
+      }
+    });
+    assertFalse(p.yamux.isClosed(), String.valueOf(p.yamux.cause()));
+    // 64 windows is the default budget (the stream cap times the window); two more overrun.
+    for (int i = 48; i < 66; i++) {
+      frame(p.peerOut, Yamux.DATA, Yamux.SYN, 2 + 2 * i, data.length);
+      p.peerOut.write(data);
+      p.peerOut.flush();
+    }
+    PublicClaimClientTest.eventually("the overrun reset", () -> resetSent(p, 2 + 2 * 64));
+    assertTrue(resetSent(p, 2 + 2 * 65));
+    for (int i = 0; i < 64; i++) {
+      assertFalse(resetSent(p, 2 + 2 * i), "stream " + (2 + 2 * i));
+    }
+    assertFalse(p.yamux.isClosed(), String.valueOf(p.yamux.cause()));
+    assertTrue(unread(p.yamux) <= 64L * Yamux.WINDOW);
+  }
+
+  /** Fourth review: resetting a stream the peer already reset gives its bytes back. */
+  @Test
+  void aResetAfterThePeersResetFreesTheBytes() throws Exception {
+    PipedSession p = new PipedSession();
+    frame(p.peerOut, Yamux.DATA, Yamux.SYN, 2, 1000);
+    p.peerOut.write(new byte[1000]);
+    p.peerOut.flush();
+    Yamux.Stream s = p.yamux.accept();
+    PublicClaimClientTest.eventually("bytes buffered", () -> {
+      try {
+        return unread(p.yamux) == 1000;
+      } catch (Exception e) {
+        return false;
+      }
+    });
+    frame(p.peerOut, Yamux.WINDOW_UPDATE, Yamux.RST, 2, 0);
+    p.peerOut.flush();
+    Thread.sleep(200);
+    s.reset();
+    assertEquals(0, unread(p.yamux));
+  }
+
+
 
   @Test
   void theAcceptBacklogIsSmall() {
     assertTrue(Yamux.ACCEPT_BACKLOG <= 64, "backlog " + Yamux.ACCEPT_BACKLOG);
   }
 
-  /** Second review: one-byte data frames cost their bytes, and a flood of them ends the session. */
-  @Test
-  void tinyDataFramesEndTheSession() throws Exception {
-    PipedSession p = new PipedSession();
-    frame(p.peerOut, Yamux.WINDOW_UPDATE, Yamux.SYN, 2, 0);
-    for (int i = 0; i < 4 * Yamux.SMALL_FRAME_GRACE; i++) {
-      frame(p.peerOut, Yamux.DATA, 0, 2, 1);
-      p.peerOut.write('x');
-    }
-    p.peerOut.flush();
-    PublicClaimClientTest.eventually("the session ended", p.yamux::isClosed);
-    assertTrue(String.valueOf(p.yamux.cause()).contains("data frames"), String.valueOf(p.yamux.cause()));
-  }
+
 
   @Test
   void dataInTinyFramesArrivesWhole() throws Exception {

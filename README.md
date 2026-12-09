@@ -2295,14 +2295,25 @@ qits-public may open any number of streams and send any bytes on them. Per strea
   from qits-public over the cap` is logged at most once a second, with `cap` (`concurrent` or
   `rate`), `refused`, `active` and the caps.
 
-The yamux layer holds too: a data frame longer than the 256 KiB window, or a window update that
-would overflow, ends the session before anything is allocated; at most 64 opened streams wait to
-be accepted, one more is reset; all streams of a session together buffer at most 8 MiB not yet
-read, one more byte ends the session; a control line is at most 64 KiB. A stream buffers in one array
-that grows with its bytes up to the window, never one per frame; a stream with more than 1024 data
-frames averaging under 32 bytes ends the session. More than 5 ping requests a second (burst 20) end
-the session. Pings are answered off the reader thread, and a write to qits-public that blocks for
-10 s ends the session, so a qits-public that stops reading cannot hold it or the shared stream cap.
+The yamux layer holds too. A limit that one stream can reach resets that stream only, never the
+session: an anonymous client can make qits-public send any request, and must not cut the other
+users of the service.
+
+- **Per stream (reset):** data past the shared budget of bytes not yet read, `(max-streams + 2)` ×
+  256 KiB over all sessions, so the streams served and the two control streams always fit; more
+  than 1024 data frames averaging under 32 bytes (a body sent in 1-byte chunks); a stream over the
+  accept backlog of 64. A stream buffers in one array that grows with its bytes up to the window,
+  never one per frame.
+- **Per session (end), only qits-public itself can cause these:** a data frame longer than the
+  256 KiB window or a window update that would overflow (before anything is allocated); more than 5
+  ping requests a second (burst 20); a control line over 64 KiB; a write to qits-public that blocks
+  for 10 s, or 1024 control frames waiting to be written. Pings and resets are written off the
+  reader thread, so a qits-public that stops reading cannot stall it or hold the shared stream cap.
+
+No control line stops the client: one it cannot read is logged and skipped, and any failure of a
+session dials again with backoff. Text from qits-public in the log is cut to 200 characters with
+control characters (CR and LF among them) replaced, and these warnings are logged at most once a
+second, with a count of those held back.
 
 ### A public request inside the service
 
