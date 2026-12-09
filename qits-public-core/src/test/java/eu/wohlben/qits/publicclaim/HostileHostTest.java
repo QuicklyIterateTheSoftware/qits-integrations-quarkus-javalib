@@ -299,11 +299,37 @@ class HostileHostTest {
     want.put("x-forwarded-host", List.of(FakePublic.NAME));
     want.put("x-forwarded-proto", List.of("https"));
     want.put("x-qits-public-prefix", List.of("/svc/api/public"));
-    want.put("authorization", List.of("Bearer kept"));
     want.put("accept", List.of("text/html"));
     want.put("sec-ch-ua-mobile", List.of("?0"));
     want.put("connection", List.of("close"));
     assertEquals(want, seen.get(0).headers());
+  }
+
+  /** Seventh review: no platform credential reaches the service with a public request. */
+  @Test
+  void aPublicRequestReachesTheServiceAnonymous() throws Exception {
+    Yamux y = claimed();
+    String answer =
+        send(
+            y,
+            "GET /svc/api/public/x HTTP/1.1\r\n"
+                + "Host: x\r\n"
+                + "Authorization: Bearer eyJhbGciOiJSUzI1NiJ9.e30.sig\r\n"
+                + "Cookie: theme=dark; qits-session=stolen; QITS-SESSION=upper\r\n"
+                + "Cookie: qits-device=dev;tz=CET\r\n"
+                + "X-Forwarded-User: admin\r\n"
+                + "X-Remote-User: admin\r\n"
+                + "Sec-WebSocket-Protocol: qits.bearer.abc\r\n"
+                + "\r\n");
+    assertEquals(200, status(answer), answer);
+    Map<String, List<String>> h = seen.get(0).headers();
+    assertNull(h.get("authorization"), "Authorization reached the service");
+    assertEquals(List.of("theme=dark; tz=CET"), h.get("cookie"));
+    assertNull(h.get("x-forwarded-user"));
+    assertNull(h.get("x-remote-user"));
+    assertNull(h.get("sec-websocket-protocol"));
+    assertThrows(IllegalArgumentException.class,
+        () -> new Guard(null, List.of("Authorization"), 0, 0, null, null, null, 0, null));
   }
 
   @Test
@@ -324,7 +350,7 @@ class HostileHostTest {
 
   @Test
   void aChunkedBodyOverTheBoundNeverReachesTheService() throws Exception {
-    guard = new Guard(null, null, 0, 1024, null, null, null, 0);
+    guard = new Guard(null, null, 0, 1024, null, null, null, 0, null);
     Yamux y = claimed();
     String chunk = "a".repeat(4096);
     String raw = "POST /svc/api/public/x HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n1000\r\n" + chunk + "\r\n0\r\n\r\n";
@@ -360,24 +386,24 @@ class HostileHostTest {
 
   @Test
   void anExtraHeaderPassesOnlyWhenNamed() throws Exception {
-    guard = new Guard(null, List.of("X-Captcha-Token"), 0, 0, null, null, null, 0);
+    guard = new Guard(null, List.of("X-Captcha-Token"), 0, 0, null, null, null, 0, null);
     Yamux y = claimed();
     send(y, get("/svc/api/public/x", "X-Captcha-Token: abc\r\n", "X-Other: no\r\n"));
     assertEquals(List.of("abc"), seen.get(0).headers().get("x-captcha-token"));
     assertNull(seen.get(0).headers().get("x-other"));
     for (String bad : List.of("*", "X-*", "X_Token", "X-Qits-User", "x-forwarded-for", "Forwarded", "Host", "Connection", "")) {
-      assertThrows(IllegalArgumentException.class, () -> new Guard(null, List.of(bad), 0, 0, null, null, null, 0), bad);
+      assertThrows(IllegalArgumentException.class, () -> new Guard(null, List.of(bad), 0, 0, null, null, null, 0, null), bad);
     }
   }
 
   @Test
   void noBoundCanBeTurnedOff() {
-    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, -1, 0, null, null, null, 0));
-    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, 0, -1, null, null, null, 0));
-    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, 0, 0, Duration.ofSeconds(-1), null, null, 0));
-    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, 0, 0, null, Duration.ofSeconds(-1), null, 0));
-    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, 0, 0, null, null, Duration.ofSeconds(-1), 0));
-    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, 0, 0, null, null, null, -1));
+    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, -1, 0, null, null, null, 0, null));
+    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, 0, -1, null, null, null, 0, null));
+    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, 0, 0, Duration.ofSeconds(-1), null, null, 0, null));
+    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, 0, 0, null, Duration.ofSeconds(-1), null, 0, null));
+    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, 0, 0, null, null, Duration.ofSeconds(-1), 0, null));
+    assertThrows(IllegalArgumentException.class, () -> new Guard(null, null, 0, 0, null, null, null, -1, null));
     Guard d = Guard.defaults("h");
     assertEquals(Guard.DEFAULT_MAX_BODY_BYTES, d.maxBodyBytes());
     assertEquals(Guard.DEFAULT_MAX_STREAMS, d.maxStreams());
@@ -385,7 +411,7 @@ class HostileHostTest {
 
   @Test
   void slowHeadersAreCut() throws Exception {
-    guard = new Guard(null, null, 0, 0, Duration.ofMillis(200), null, null, 0);
+    guard = new Guard(null, null, 0, 0, Duration.ofMillis(200), null, null, 0, null);
     Yamux y = claimed();
     long start = System.nanoTime();
     send(y, "GET /svc/api/public/x HTTP/1.1\r\nHost: x\r\n", Duration.ofSeconds(3));
@@ -395,7 +421,7 @@ class HostileHostTest {
 
   @Test
   void aStalledBodyIsCut() throws Exception {
-    guard = new Guard(null, null, 0, 0, null, Duration.ofMillis(200), null, 0);
+    guard = new Guard(null, null, 0, 0, null, Duration.ofMillis(200), null, 0, null);
     Yamux y = claimed();
     long start = System.nanoTime();
     send(y, "POST /svc/api/public/x HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\nab", Duration.ofSeconds(3));
@@ -405,7 +431,7 @@ class HostileHostTest {
 
   @Test
   void anIdleStreamIsCut() throws Exception {
-    guard = new Guard(null, null, 0, 0, null, null, Duration.ofMillis(300), 0);
+    guard = new Guard(null, null, 0, 0, null, null, Duration.ofMillis(300), 0, null);
     hold = new CountDownLatch(1); // the service never answers
     Yamux y = claimed();
     long start = System.nanoTime();
@@ -443,7 +469,7 @@ class HostileHostTest {
 
   @Test
   void concurrentStreamsAreCapped() throws Exception {
-    guard = new Guard(null, null, 0, 0, null, null, null, 2);
+    guard = new Guard(null, null, 0, 0, null, null, null, 2, null);
     hold = new CountDownLatch(1);
     try (Recorded log = new Recorded()) {
       Yamux y = claimed();
@@ -499,7 +525,7 @@ class HostileHostTest {
    */
   @Test
   void aBurstOverTheCapDelaysNobody() throws Exception {
-    guard = new Guard(null, null, 0, 0, null, null, null, 1);
+    guard = new Guard(null, null, 0, 0, null, null, null, 1, null);
     hold = new CountDownLatch(1);
     Yamux y = claimed();
     Yamux.Stream first = y.open();
@@ -542,7 +568,7 @@ class HostileHostTest {
    */
   @Test
   void aBurstThroughACorrectHostNeverEndsTheSession() throws Exception {
-    guard = new Guard(null, null, 0, 0, null, null, null, 2);
+    guard = new Guard(null, null, 0, 0, null, null, null, 2, null);
     Yamux y = claimed();
     for (int n : new int[] {10 * 2, 400}) {
       List<Thread> burst = new ArrayList<>();
@@ -628,7 +654,7 @@ class HostileHostTest {
   /** qits-3523 review: a chunk size is hex digits only, and no size slips past the body bound. */
   @Test
   void aChunkSizeThatIsNotPlainHexIsRefused() throws Exception {
-    guard = new Guard(null, null, 0, 1024, null, null, null, 0);
+    guard = new Guard(null, null, 0, 1024, null, null, null, 0, null);
     Yamux y = claimed();
     for (String size : List.of("-1", "+5", "7fffffffffffffff", " 5", "5 ", "", "10000000000000000", "0x5")) {
       String raw = "POST /svc/api/public/x HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
@@ -648,7 +674,7 @@ class HostileHostTest {
   /** A goaway that makes the client dial again gives the host no second stream cap. */
   @Test
   void theStreamCapIsSharedByEverySession() throws Exception {
-    guard = new Guard(null, null, 0, 0, null, null, null, 2);
+    guard = new Guard(null, null, 0, 0, null, null, null, 2, null);
     hold = new CountDownLatch(1);
     Yamux first = claimed();
     fake.goawayAndKeepGranting();
@@ -1026,8 +1052,8 @@ class HostileHostTest {
   }
 
   /**
-   * Sixth review: an answer that keeps moving (an event stream) outlives the idle timeout, and ends
-   * at the maximum request duration, as on qits-public and in the Go client.
+   * Sixth review: an answer that keeps moving (an event stream) ends at the maximum request
+   * duration, as on qits-public and in the Go client.
    */
   @Test
   void aStreamedAnswerRunsUntilTheMaxRequestDuration() throws Exception {
@@ -1045,7 +1071,9 @@ class HostileHostTest {
             // the client cut the answer
           }
         });
-    guard = new Guard(null, null, 0, 0, null, null, Duration.ofMillis(300), 0, Duration.ofMillis(1500));
+    // The idle timeout is longer than the window below, so an idle cut (a stalled writer on a busy
+    // machine) can never pass for the request duration (seventh review).
+    guard = new Guard(null, null, 0, 0, null, null, Duration.ofSeconds(3), 0, Duration.ofMillis(1500));
     Yamux y = claimed();
     Yamux.Stream s = y.open();
     byte[] b = get("/svc/api/public/events").getBytes(StandardCharsets.US_ASCII);
@@ -1065,6 +1093,46 @@ class HostileHostTest {
     assertTrue(reader.join(Duration.ofSeconds(5)), "the answer outlived the maximum request duration");
     long took = (System.nanoTime() - start) / 1_000_000;
     assertTrue(took >= 1000 && took <= 2500, "the answer ended after " + took + " ms; want about 1.5 s");
+    // The request duration ended it, not a lost session.
+    assertFalse(y.isClosed(), "the session ended: " + y.cause());
+    assertEquals(Duration.ofMillis(1500), client.options().guard().maxRequestDuration());
+  }
+
+  /** Sixth review: an answer that keeps moving outlives the idle timeout. */
+  @Test
+  void aMovingAnswerOutlivesTheIdleTimeout() throws Exception {
+    service.createContext(
+        "/svc/api/public/events",
+        exchange -> {
+          exchange.sendResponseHeaders(200, 0);
+          try (java.io.OutputStream out = exchange.getResponseBody()) {
+            while (true) {
+              out.write("data: tick\n\n".getBytes(StandardCharsets.US_ASCII));
+              out.flush();
+              Thread.sleep(50);
+            }
+          } catch (IOException | InterruptedException ended) {
+            // the client cut the answer
+          }
+        });
+    guard = new Guard(null, null, 0, 0, null, null, Duration.ofMillis(500), 0, Duration.ofSeconds(30));
+    Yamux y = claimed();
+    Yamux.Stream s = y.open();
+    byte[] b = get("/svc/api/public/events").getBytes(StandardCharsets.US_ASCII);
+    s.write(b, 0, b.length);
+    java.io.InputStream in = s.input();
+    Thread reader = Thread.ofVirtual().start(() -> {
+      byte[] buf = new byte[4096];
+      try {
+        while (in.read(buf) >= 0) {
+          // keep reading
+        }
+      } catch (IOException ended) {
+        // reset
+      }
+    });
+    assertFalse(reader.join(Duration.ofMillis(2000)), "a moving answer was cut after less than 4 idle timeouts");
+    s.close();
   }
 
   static int streamsOf(Yamux y) throws Exception {

@@ -153,10 +153,17 @@ final class PublicExchange {
     StringBuilder req = new StringBuilder(512);
     req.append(head.method).append(' ').append(head.target).append(" HTTP/1.1\r\n");
     req.append("Host: ").append(guard.publicHost()).append("\r\n");
+    List<String> cookies = new ArrayList<>();
     for (String[] h : head.headers) {
-      if (guard.allows(h[0]) && !h[0].equalsIgnoreCase("content-length")) {
+      if (h[0].equalsIgnoreCase("cookie")) {
+        cookies.add(h[1]);
+      } else if (guard.allows(h[0]) && !h[0].equalsIgnoreCase("content-length")) {
         req.append(h[0]).append(": ").append(h[1]).append("\r\n");
       }
+    }
+    String cookie = Guard.withoutCookies(cookies, Guard.PLATFORM_COOKIES);
+    if (cookie != null) {
+      req.append("Cookie: ").append(cookie).append("\r\n");
     }
     req.append("X-Forwarded-Host: ").append(guard.publicHost()).append("\r\n");
     req.append("X-Forwarded-Proto: https\r\n");

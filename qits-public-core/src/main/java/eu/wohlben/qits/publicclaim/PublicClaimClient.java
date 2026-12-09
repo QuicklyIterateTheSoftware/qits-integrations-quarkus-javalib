@@ -125,9 +125,7 @@ public final class PublicClaimClient {
       if (guard == null) {
         guard = Guard.defaults(serverName);
       } else if (guard.publicHost() == null || guard.publicHost().isBlank()) {
-        guard =
-            new Guard(serverName, guard.extraHeaders(), guard.maxHeaderBytes(), guard.maxBodyBytes(),
-                guard.headerTimeout(), guard.bodyTimeout(), guard.idleTimeout(), guard.maxStreams());
+        guard = guard.withPublicHost(serverName);
       }
     }
 
@@ -154,6 +152,11 @@ public final class PublicClaimClient {
   private final AtomicInteger claims = new AtomicInteger();
   private final Object pause = new Object();
   private Thread loop;
+
+  /** The options in use, defaults filled in. */
+  Options options() {
+    return options;
+  }
 
   public PublicClaimClient(Options options) {
     this.options = options;

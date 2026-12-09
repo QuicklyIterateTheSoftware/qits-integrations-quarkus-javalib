@@ -2279,15 +2279,16 @@ qits-public may open any number of streams and send any bytes on them. Per strea
   decoded and sent chunked again (a chunk size is 1 to 15 hex digits, nothing else: no sign, no
   space; 400 otherwise); trailers sent without a `Trailer` header are dropped.
 - **forwards an allowlist of headers**: `Accept`, `Accept-Charset`, `Accept-Encoding`,
-  `Accept-Language`, `Authorization`, `Cache-Control`, `Pragma`, `Content-Type`,
-  `Content-Encoding`, `Content-Language`, `Cookie`, `User-Agent`, `Origin`, `Referer`,
+  `Accept-Language`, `Cache-Control`, `Pragma`, `Content-Type`,
+  `Content-Encoding`, `Content-Language`, `Cookie` (without the platform's cookies, see
+  **Credentials**), `User-Agent`, `Origin`, `Referer`,
   `If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`, `If-Range`, `Range`,
   `DNT`, `Upgrade-Insecure-Requests`, `Sec-Fetch-Dest`, `-Mode`, `-Site`, `-User`, `Sec-CH-*`.
   Every other header is dropped: `Forwarded`, `X-Forwarded-*`, every `X-Qits-*`, hop-by-hop
   headers, `X-Real-IP`, `Via`, `X-Original-URL`, `X-HTTP-Method-Override`, `traceparent` (a
   public caller does not join the platform's traces), and every name with `_`. One more header
   passes only when `qits.public.extra-headers` names it exactly; a wildcard, `_`, `X-Qits-*`,
-  `X-Forwarded-*`, `Forwarded`, `Host` or a hop-by-hop name refuses the start.
+  `X-Forwarded-*`, `Forwarded`, `Host`, `Authorization` or a hop-by-hop name refuses the start.
 - **sets** `Host` and `X-Forwarded-Host` to the public name (`qits.public.public-host`),
   `X-Forwarded-Proto: https`, `X-Qits-Public-Prefix` to the matched prefix, `Content-Length` or
   `Transfer-Encoding: chunked` from the parsed body, and `Connection: close`.
@@ -2339,12 +2340,17 @@ address; anything else refuses the start.
 - any other request loses an `X-Qits-Public-Prefix` it brought, so the header is true whenever it
   is present.
 
-**Credentials.** A public request meets the same checks as any other request on the HTTP port.
-With qits-ingress-core's gate on (direct ingress), the gate runs on every port, before this route,
-and has no loopback exception: a claimed path needs a credential unless the service lists it in
-`qits.ingress.anonymous-paths` (`/prefix/*` for a whole prefix). That list is the only way to
-serve a claimed path without a credential; this module adds none. With the gate off, the
-service's own Quarkus security decides, as for a request from the edge. Never trust the remote
+**Credentials.** A public request is anonymous, whatever it carries. The client drops
+`Authorization` and takes the platform's cookies (`qits-session`, `qits-device`, names matched
+without case) out of `Cookie`; other cookies pass. Inside the service a second route, at order
+-1600, ahead of qits-ingress-core's gate (-1500) and of Quarkus' authentication, does the same for
+every request from the public source address: it keeps only the headers the client sends, and
+takes the platform's cookies (and `qits.ingress.sessions.cookie-name`, when set) out of `Cookie`.
+So neither a bearer nor the session cookie can authenticate a public request. With
+qits-ingress-core's gate on (direct ingress), a claimed path is then served only when the service
+lists it in `qits.ingress.anonymous-paths` (`/prefix/*` for a whole prefix); any other answers
+401. That list is the only way to serve a claimed path; this module adds none. With the gate off,
+the service's own Quarkus security decides, and sees an anonymous request. Never trust the remote
 address of a request for anything.
 
 **Quarkus' own endpoints** (health, metrics, OpenAPI, the dev UI) live under the non-application

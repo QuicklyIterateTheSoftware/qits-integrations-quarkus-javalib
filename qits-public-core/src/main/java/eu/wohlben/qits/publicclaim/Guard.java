@@ -46,17 +46,25 @@ public record Guard(
   /**
    * The end-to-end request headers that reach the service, lower case. Every other header is
    * dropped. traceparent and tracestate are not here: a public caller does not join the platform's
-   * traces.
+   * traces. Authorization is not here, and {@code cookie} loses the {@link #PLATFORM_COOKIES}: a
+   * public request is anonymous, whatever it carries.
    */
   public static final Set<String> ALLOWED =
       Set.of(
           "accept", "accept-charset", "accept-encoding", "accept-language",
-          "authorization", "cache-control", "pragma",
+          "cache-control", "pragma",
           "content-type", "content-encoding", "content-language",
           "cookie", "user-agent", "origin", "referer",
           "if-match", "if-none-match", "if-modified-since", "if-unmodified-since", "if-range",
           "range", "dnt", "upgrade-insecure-requests",
           "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site", "sec-fetch-user");
+
+  /**
+   * The platform's own cookies, never passed on with a public request. They are qits-ingress-core's
+   * {@code Sessions.SESSION_COOKIE} and {@code Sessions.DEVICE_COOKIE}; this module does not
+   * depend on that one, so {@code PlatformCookiesTest} reads them from its source.
+   */
+  static final List<String> PLATFORM_COOKIES = List.of("qits-session", "qits-device");
 
   /** The client hints, Sec-CH-UA and the like. */
   static final String ALLOWED_PREFIX = "sec-ch-";
@@ -82,11 +90,12 @@ public record Guard(
           || lower.startsWith("x-forwarded-")
           || lower.equals("forwarded")
           || lower.equals("host")
+          || lower.equals("authorization")
           || lower.equals("content-length")
           || HOP_BY_HOP.contains(lower)) {
         throw new IllegalArgumentException(
             "extra header '" + name + "': name one header exactly; never a wildcard, '_',"
-                + " X-Qits-*, X-Forwarded-*, Forwarded, Host or a hop-by-hop header");
+                + " X-Qits-*, X-Forwarded-*, Forwarded, Host, Authorization or a hop-by-hop header");
       }
     }
     extraHeaders = extraHeaders.stream().map(n -> n.strip().toLowerCase(Locale.ROOT)).toList();
@@ -100,18 +109,10 @@ public record Guard(
         duration("max-request-duration", maxRequestDuration, DEFAULT_MAX_REQUEST_DURATION);
   }
 
-  /** Every bound but the request duration given; that one at its default. */
-  public Guard(
-      String publicHost,
-      List<String> extraHeaders,
-      int maxHeaderBytes,
-      long maxBodyBytes,
-      Duration headerTimeout,
-      Duration bodyTimeout,
-      Duration idleTimeout,
-      int maxStreams) {
-    this(publicHost, extraHeaders, maxHeaderBytes, maxBodyBytes, headerTimeout, bodyTimeout,
-        idleTimeout, maxStreams, null);
+  /** The same bounds, with this public host. */
+  public Guard withPublicHost(String host) {
+    return new Guard(host, extraHeaders, maxHeaderBytes, maxBodyBytes, headerTimeout, bodyTimeout,
+        idleTimeout, maxStreams, maxRequestDuration);
   }
 
   /** Every bound at its default. */
@@ -135,6 +136,32 @@ public record Guard(
 
   private static long fail(String name) {
     throw new IllegalArgumentException(name + " is negative; no bound can be turned off");
+  }
+
+  /**
+   * The cookies of these Cookie header values without the ones named in {@code drop} (matched
+   * without case, as some readers do), joined into one value; null when none is left.
+   */
+  static String withoutCookies(List<String> values, List<String> drop) {
+    StringBuilder out = new StringBuilder();
+    for (String value : values) {
+      for (String pair : value.split(";")) {
+        String p = pair.strip();
+        if (p.isEmpty()) {
+          continue;
+        }
+        int eq = p.indexOf('=');
+        String name = (eq < 0 ? p : p.substring(0, eq)).strip();
+        if (drop.stream().anyMatch(name::equalsIgnoreCase)) {
+          continue;
+        }
+        if (out.length() > 0) {
+          out.append("; ");
+        }
+        out.append(p);
+      }
+    }
+    return out.length() == 0 ? null : out.toString();
   }
 
   /** Whether a header from qits-public reaches the service. A name with '_' never does. */

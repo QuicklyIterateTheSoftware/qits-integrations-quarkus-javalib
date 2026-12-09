@@ -57,6 +57,7 @@ public class PublicClaims {
                 s.service(), s.version(), instance(), s.targetHost(),
                 () -> port(config, s), s.releaseGrace(), s.drainTimeout(), null, null, null, null,
                 s.guard()));
+    PublicRequestRoute.guard(s.guard() == null ? Guard.defaults(null) : s.guard());
     PublicRequestRoute.claimed(s.prefixes());
     client.start();
     LOG.infof("Claiming %s on %s:%d", s.prefixes(), s.host(), s.port());

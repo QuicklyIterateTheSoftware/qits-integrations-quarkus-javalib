@@ -132,7 +132,7 @@ public interface IngressConfig {
   /** Session gate settings. */
   interface Sessions {
 
-    @WithDefault("qits-session")
+    @WithDefault(eu.wohlben.qits.ingress.Sessions.SESSION_COOKIE)
     String cookieName();
 
     @WithDefault("/idp/login")

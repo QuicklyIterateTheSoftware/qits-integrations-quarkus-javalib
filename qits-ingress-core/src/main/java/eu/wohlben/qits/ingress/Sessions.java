@@ -41,6 +41,15 @@ public class Sessions {
 
   private static final Logger LOG = Logger.getLogger(Sessions.class);
 
+  /** idp's session cookie, the default of {@code qits.ingress.sessions.cookie-name}. */
+  public static final String SESSION_COOKIE = "qits-session";
+
+  /**
+   * idp's remembered-browser cookie (idp's {@code DeviceCookie.NAME}). No service reads it; none
+   * may pass it on.
+   */
+  public static final String DEVICE_COOKIE = "qits-device";
+
   static final String FETCH_MODE = "Sec-Fetch-Mode";
 
   /** How many labels a browser return host may have left of the domain. */
