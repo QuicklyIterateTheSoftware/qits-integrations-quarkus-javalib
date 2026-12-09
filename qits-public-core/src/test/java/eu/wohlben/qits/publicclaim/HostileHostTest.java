@@ -105,34 +105,6 @@ class HostileHostTest {
 
   PublicClaimClient client;
 
-  /**
-   * Fifth review: each session has its own budget for streams not admitted yet, so an old task's
-   * session cannot starve the new one.
-   */
-  @Test
-  void everySessionHasItsOwnBudget() throws Exception {
-    claimed();
-    fake.goawayAndKeepGranting();
-    PublicClaimClientTest.eventually("a second session", () -> fake.claimed.size() == 2);
-    java.lang.reflect.Field sessions = PublicClaimClient.class.getDeclaredField("sessions");
-    sessions.setAccessible(true);
-    java.lang.reflect.Field budget = Yamux.class.getDeclaredField("budget");
-    budget.setAccessible(true);
-    List<Object> budgets = new ArrayList<>();
-    PublicClaimClientTest.eventually("two live sessions", () -> {
-      try {
-        return ((java.util.Set<?>) sessions.get(client)).size() == 2;
-      } catch (IllegalAccessException e) {
-        return false;
-      }
-    });
-    for (Object live : (java.util.Set<?>) sessions.get(client)) {
-      java.lang.reflect.Field y = live.getClass().getDeclaredField("yamux");
-      y.setAccessible(true);
-      budgets.add(budget.get(y.get(live)));
-    }
-    assertTrue(budgets.get(0) != budgets.get(1), "the two sessions share one budget");
-  }
 
   /** Opens a stream, writes raw, and reads what comes back until the end or wait. */
   static String send(Yamux y, String raw, Duration wait) throws IOException {
@@ -521,9 +493,12 @@ class HostileHostTest {
     assertEquals(400, served.get());
   }
 
-  /** Fifth review: a stream over the cap waits briefly for a slot before it is refused. */
+  /**
+   * Review note: the accept loop never waits. A stream over the cap gets a 503 at once, and a burst
+   * over the cap delays no stream behind it (no head-of-line blocking).
+   */
   @Test
-  void aStreamOverTheCapWaitsBrieflyForASlot() throws Exception {
+  void aBurstOverTheCapDelaysNobody() throws Exception {
     guard = new Guard(null, null, 0, 0, null, null, null, 1);
     hold = new CountDownLatch(1);
     Yamux y = claimed();
@@ -531,15 +506,113 @@ class HostileHostTest {
     byte[] b = get("/svc/api/public/x").getBytes(StandardCharsets.US_ASCII);
     first.write(b, 0, b.length);
     PublicClaimClientTest.eventually("the first in the service", () -> seen.size() == 1);
-    Thread.ofVirtual().start(() -> {
-      try {
-        Thread.sleep(200);
-      } catch (InterruptedException ignored) {
-        // released anyway
-      }
-      hold.countDown();
-    });
+    List<Thread> burst = new ArrayList<>();
+    List<Integer> codes = new CopyOnWriteArrayList<>();
+    long start = System.nanoTime();
+    for (int i = 0; i < 20; i++) {
+      burst.add(Thread.ofVirtual().start(() -> {
+        try {
+          codes.add(status(send(y, get("/svc/api/public/x"), Duration.ofSeconds(5))));
+        } catch (IOException e) {
+          codes.add(-1);
+        }
+      }));
+    }
+    for (Thread t : burst) {
+      t.join();
+    }
+    long took = (System.nanoTime() - start) / 1_000_000;
+    assertEquals(20, codes.size());
+    for (int c : codes) {
+      assertEquals(0, c, "a stream over the cap must be reset: " + codes);
+    }
+    assertTrue(took < 1000, "20 refusals took " + took + " ms");
+    hold.countDown();
+    Thread.sleep(50);
+    long begin = System.nanoTime();
     assertEquals(200, status(send(y, get("/svc/api/public/x"), Duration.ofSeconds(3))));
+    long after = (System.nanoTime() - begin) / 1_000_000;
+    assertTrue(after < 300, "the stream after the burst waited " + after + " ms");
+  }
+
+  /**
+   * Review note: a burst of anonymous requests far over the cap, through a correct qits-public that
+   * reads each answer and closes each stream, never ends the session: only the surplus streams are
+   * refused (503, or reset past the accept backlog).
+   */
+  @Test
+  void aBurstThroughACorrectHostNeverEndsTheSession() throws Exception {
+    guard = new Guard(null, null, 0, 0, null, null, null, 2);
+    Yamux y = claimed();
+    for (int n : new int[] {10 * 2, 400}) {
+      List<Thread> burst = new ArrayList<>();
+      java.util.concurrent.atomic.AtomicInteger ok = new java.util.concurrent.atomic.AtomicInteger();
+      java.util.concurrent.atomic.AtomicInteger other = new java.util.concurrent.atomic.AtomicInteger();
+      for (int i = 0; i < n; i++) {
+        burst.add(Thread.ofVirtual().start(() -> {
+          try {
+            int c = status(send(y, get("/svc/api/public/x"), Duration.ofSeconds(5)));
+            if (c == 200) {
+              ok.incrementAndGet();
+            } else if (c != 503 && c != 0) {
+              other.incrementAndGet();
+            }
+          } catch (IOException ignored) {
+            // reset past the backlog: surplus
+          }
+        }));
+      }
+      for (Thread t : burst) {
+        t.join();
+      }
+      assertFalse(y.isClosed(), "a burst of " + n + " ended the session: " + y.cause());
+      assertEquals(0, other.get());
+      assertTrue(ok.get() >= 2, "only " + ok.get() + " served of " + n);
+      assertEquals(200, status(send(y, get("/svc/api/public/x"))));
+    }
+  }
+
+  /**
+   * Review note: many resets at once while the peer only pauses (less than the write timeout) must
+   * not end the session: past the queue, resets are dropped (each stream stays until its own
+   * timeout). Before, 1024 waiting control frames ended it.
+   */
+  @Test
+  void manyResetsAtOnceForAPausedPeerKeepTheSession() throws Exception {
+    java.io.PipedOutputStream peerOut = new java.io.PipedOutputStream();
+    java.io.PipedInputStream in = new java.io.PipedInputStream(peerOut, 1 << 20);
+    CountDownLatch resume = new CountDownLatch(1);
+    java.io.OutputStream paused =
+        new java.io.OutputStream() {
+          @Override
+          public void write(int b) throws IOException {
+            write(new byte[] {(byte) b}, 0, 1);
+          }
+
+          @Override
+          public void write(byte[] b, int off, int len) throws IOException {
+            try {
+              resume.await();
+            } catch (InterruptedException e) {
+              throw new java.io.InterruptedIOException();
+            }
+          }
+        };
+    Yamux y = new Yamux(in, paused, () -> {}, true, x -> {});
+    y.writeTimeout(Duration.ofSeconds(10));
+    // Nobody accepts: past the backlog each new stream is reset.
+    int streams = Yamux.ACCEPT_BACKLOG + 2 * Yamux.CONTROL_QUEUE;
+    for (int i = 0; i < streams; i++) {
+      frame(peerOut, Yamux.WINDOW_UPDATE, Yamux.SYN, 2 + 2 * i, 0);
+    }
+    peerOut.flush();
+    PublicClaimClientTest.eventually("resets dropped past the queue", () -> y.controlDropped() > 0 || y.isClosed());
+    Thread.sleep(200);
+    assertFalse(y.isClosed(), "the session ended for a peer that paused: " + y.cause());
+    resume.countDown();
+    Thread.sleep(300);
+    assertFalse(y.isClosed(), String.valueOf(y.cause()));
+    y.close();
   }
 
   /** Fifth review: every C0 control but HTAB, and DEL, in a header value answers 400. */
@@ -587,8 +660,6 @@ class HostileHostTest {
       s.write(b, 0, b.length);
     }
     PublicClaimClientTest.eventually("both in the service", () -> seen.size() == 2);
-    // The service holds every request, so a refused stream and a held one both stay silent;
-    // what tells them apart is whether the service saw it.
     assertEquals("", send(second, get("/svc/api/public/x"), Duration.ofSeconds(1)));
     assertEquals(2, seen.size(), "a third stream reached the service over a shared cap of 2");
     hold.countDown();
@@ -686,22 +757,6 @@ class HostileHostTest {
     return framesFrom(p).stream().anyMatch(f -> f[0] == Yamux.WINDOW_UPDATE && (f[1] & Yamux.RST) != 0 && f[2] == id);
   }
 
-  /** Bytes received and not yet read, whatever the version calls the counter. */
-  static long unread(Yamux y) throws Exception {
-    try {
-      java.lang.reflect.Field f = Yamux.class.getDeclaredField("budget");
-      f.setAccessible(true);
-      Object budget = f.get(y);
-      java.lang.reflect.Field used = budget.getClass().getDeclaredField("used");
-      used.setAccessible(true);
-      return ((java.util.concurrent.atomic.AtomicLong) used.get(budget)).get();
-    } catch (NoSuchFieldException e) {
-      java.lang.reflect.Field f = Yamux.class.getDeclaredField("buffered");
-      f.setAccessible(true);
-      return ((java.util.concurrent.atomic.AtomicLong) f.get(y)).get();
-    }
-  }
-
   /**
    * Fourth review: a chunked body in 1-byte chunks, which qits-public forwards as one small frame
    * per chunk, resets that stream only; the session and its other streams live on.
@@ -726,7 +781,6 @@ class HostileHostTest {
     assertFalse(p.yamux.isClosed(), String.valueOf(p.yamux.cause()));
     assertFalse(resetSent(p, 4));
     s2.finish();
-    assertEquals(0, unread(p.yamux));
   }
 
   /** Fourth review: 48 served uploads nobody reads yet fit, and nothing is reset. */
@@ -738,7 +792,6 @@ class HostileHostTest {
       try {
         Yamux.Stream st;
         while ((st = p.yamux.accept()) != null) {
-          admit(st);
           held.add(st); // served, never read: a slow upload
         }
       } catch (Exception ignored) {
@@ -765,21 +818,15 @@ class HostileHostTest {
     }
   }
 
-  static void admit(Yamux.Stream s) throws Exception {
-    try {
-      Yamux.Stream.class.getMethod("admit").invoke(s);
-    } catch (NoSuchMethodException older) {
-      // a version without admission
-    }
-  }
-
   /**
-   * Fifth review: with the backlog full of unread data, every served stream and the control stream
-   * still receive a full window, and nothing served is reset; only streams nobody admitted are.
+   * Fifth review: whatever streams nobody serves send, every served stream and the control stream
+   * still receive a full window, and nothing served is reset; the streams over the cap are reset
+   * at once.
    */
   @Test
   void servedAndControlStreamsKeepTheirWindow() throws Exception {
-    PipedSession p = new PipedSession();
+    java.util.concurrent.atomic.AtomicInteger slots = new java.util.concurrent.atomic.AtomicInteger(4);
+    PipedSession p = new PipedSession(() -> slots.getAndDecrement() > 0, () -> {}, 100);
     Yamux.Stream control = p.yamux.open(); // id 1, opened by this side
     byte[] data = new byte[Yamux.WINDOW];
     List<Yamux.Stream> served = new ArrayList<>();
@@ -789,10 +836,9 @@ class HostileHostTest {
     p.peerOut.flush();
     for (int i = 0; i < 4; i++) {
       Yamux.Stream s = p.yamux.accept();
-      admit(s);
       served.add(s);
     }
-    // 70 streams nobody admits, each with a full window: far past any shared budget.
+    // 70 streams over the cap, each with a full window.
     for (int i = 0; i < 70; i++) {
       frame(p.peerOut, Yamux.DATA, Yamux.SYN, 100 + 2 * i, data.length);
       p.peerOut.write(data);
@@ -814,33 +860,122 @@ class HostileHostTest {
       assertFalse(resetSent(p, s.id()), "served stream " + s.id() + " was reset");
     }
     assertFalse(resetSent(p, control.id()));
-    assertTrue(framesFrom(p).stream().anyMatch(f -> (f[1] & Yamux.RST) != 0 && f[2] >= 100),
-        "nothing past the shared budget was reset");
+    for (int i = 0; i < 70; i++) {
+      assertTrue(resetSent(p, 100 + 2 * i), "stream " + (100 + 2 * i) + " over the cap");
+    }
   }
 
-  /** Fourth review: resetting a stream the peer already reset gives its bytes back. */
+  /**
+   * Bound 2: a stream that is not admitted is reset at once. It is never created, so it holds no
+   * bytes, and its later frames are dropped without another reset.
+   */
   @Test
-  void aResetAfterThePeersResetFreesTheBytes() throws Exception {
-    PipedSession p = new PipedSession();
-    frame(p.peerOut, Yamux.DATA, Yamux.SYN, 2, 1000);
-    p.peerOut.write(new byte[1000]);
+  void aStreamNotAdmittedIsResetAndHoldsNothing() throws Exception {
+    PipedSession p = new PipedSession(() -> false, () -> {}, 100);
+    byte[] data = new byte[Yamux.WINDOW];
+    frame(p.peerOut, Yamux.DATA, Yamux.SYN, 2, data.length);
+    p.peerOut.write(data);
+    for (int i = 0; i < 3; i++) {
+      frame(p.peerOut, Yamux.DATA, 0, 2, data.length);
+      p.peerOut.write(data);
+    }
+    frame(p.peerOut, Yamux.DATA, Yamux.FIN, 2, 10);
+    p.peerOut.write(new byte[10]);
     p.peerOut.flush();
-    Yamux.Stream s = p.yamux.accept();
-    PublicClaimClientTest.eventually("bytes buffered", () -> {
-      try {
-        return unread(p.yamux) == 1000;
-      } catch (Exception e) {
-        return false;
-      }
-    });
-    frame(p.peerOut, Yamux.WINDOW_UPDATE, Yamux.RST, 2, 0);
-    p.peerOut.flush();
-    Thread.sleep(200);
-    s.reset();
-    assertEquals(0, unread(p.yamux));
+    PublicClaimClientTest.eventually("one reset", () -> resetSent(p, 2));
+    Thread.sleep(100);
+    assertEquals(1, framesFrom(p).stream().filter(f -> (f[1] & Yamux.RST) != 0).count());
+    assertEquals(1, p.yamux.refused());
+    assertEquals(0, streamsOf(p.yamux));
+    assertFalse(p.yamux.isClosed(), String.valueOf(p.yamux.cause()));
   }
 
+  /** Bound 4: a stream past maxOpen is reset like one the gate refuses; the session goes on. */
+  @Test
+  void aStreamPastMaxOpenIsReset() throws Exception {
+    PipedSession p = new PipedSession(() -> true, () -> {}, 3);
+    for (int id = 2; id <= 8; id += 2) {
+      frame(p.peerOut, Yamux.WINDOW_UPDATE, Yamux.SYN, id, 0);
+    }
+    p.peerOut.flush();
+    PublicClaimClientTest.eventually("stream 8 reset", () -> resetSent(p, 8));
+    assertFalse(p.yamux.isClosed(), String.valueOf(p.yamux.cause()));
+    assertEquals(1, p.yamux.refused());
+  }
 
+  /**
+   * Bound 4, review note: a correct qits-public at its own maximum (16 requests running, 32
+   * streams with the rest half-closed) never ends the session; streams over the slots are reset.
+   */
+  @Test
+  void aCorrectHostAtItsMaximumNeverEndsTheSession() throws Exception {
+    for (int max : new int[] {1, 4, 64}) {
+      StreamGate gate = new StreamGate(max);
+      java.lang.reflect.Field f = StreamGate.class.getDeclaredField("slots");
+      f.setAccessible(true);
+      java.util.concurrent.Semaphore slots = (java.util.concurrent.Semaphore) f.get(gate);
+      PipedSession p = new PipedSession(gate::admit, gate::done, gate.maxOpen());
+      List<Yamux.Stream> taken = new CopyOnWriteArrayList<>();
+      Thread acceptor = Thread.ofVirtual().start(() -> {
+        try {
+          for (Yamux.Stream st; (st = p.yamux.accept()) != null; ) {
+            taken.add(st);
+          }
+        } catch (IOException ignored) {
+          // ended
+        }
+      });
+      int id = 2;
+      for (int round = 0; round < 5; round++) {
+        int first = id;
+        for (int i = 0; i < 32; i++, id += 2) {
+          frame(p.peerOut, Yamux.DATA, Yamux.SYN, id, 3);
+          p.peerOut.write("GET".getBytes(StandardCharsets.US_ASCII));
+          if (i >= 16) {
+            frame(p.peerOut, Yamux.WINDOW_UPDATE, Yamux.FIN, id, 0); // half-closed by the host
+          }
+        }
+        p.peerOut.flush();
+        int expect = Math.min(max, 32);
+        int before = (round) * Math.min(max, 32);
+        PublicClaimClientTest.eventually("accepted", () -> taken.size() >= before + expect);
+        for (Yamux.Stream st : taken.subList(before, taken.size())) {
+          st.finish(); // the request ends
+          gate.done();
+        }
+        for (int sid = first; sid < id; sid += 2) {
+          frame(p.peerOut, Yamux.WINDOW_UPDATE, Yamux.RST, sid, 0);
+        }
+        p.peerOut.flush();
+        Thread.sleep(50);
+      }
+      assertFalse(p.yamux.isClosed(), "max " + max + ": " + p.yamux.cause());
+      assertEquals(max, slots.availablePermits(), "max " + max + ": slots still held");
+      p.yamux.close();
+      acceptor.join(java.time.Duration.ofSeconds(2));
+    }
+  }
+
+  /** Bound 2: the slot of a stream admitted but never accepted comes back when the session ends. */
+  @Test
+  void slotsOfStreamsNeverAcceptedAreReleased() throws Exception {
+    java.util.concurrent.atomic.AtomicInteger admitted = new java.util.concurrent.atomic.AtomicInteger();
+    java.util.concurrent.atomic.AtomicInteger released = new java.util.concurrent.atomic.AtomicInteger();
+    PipedSession p = new PipedSession(() -> admitted.incrementAndGet() > 0, released::incrementAndGet, 100);
+    frame(p.peerOut, Yamux.WINDOW_UPDATE, Yamux.SYN, 2, 0);
+    frame(p.peerOut, Yamux.WINDOW_UPDATE, Yamux.SYN, 4, 0);
+    p.peerOut.flush();
+    assertEquals(2, p.yamux.accept().id());
+    PublicClaimClientTest.eventually("both admitted", () -> admitted.get() == 2);
+    p.yamux.close();
+    assertEquals(1, released.get());
+  }
+
+  static int streamsOf(Yamux y) throws Exception {
+    java.lang.reflect.Field f = Yamux.class.getDeclaredField("streams");
+    f.setAccessible(true);
+    return ((Map<?, ?>) f.get(y)).size();
+  }
 
   @Test
   void theAcceptBacklogIsSmall() {
@@ -936,6 +1071,11 @@ class HostileHostTest {
     final Yamux yamux;
 
     PipedSession() throws IOException {
+      this(() -> true, () -> {}, Integer.MAX_VALUE);
+    }
+
+    PipedSession(java.util.function.BooleanSupplier admit, Runnable release, int maxOpen)
+        throws IOException {
       java.io.PipedInputStream in = new java.io.PipedInputStream(peerOut, 1 << 20);
       java.io.OutputStream out =
           new java.io.OutputStream() {
@@ -953,7 +1093,7 @@ class HostileHostTest {
               }
             }
           };
-      yamux = new Yamux(in, out, () -> {}, true, y -> {});
+      yamux = new Yamux(in, out, () -> {}, true, y -> {}, admit, release, maxOpen);
     }
 
     /** How many RST frames the client sent. */

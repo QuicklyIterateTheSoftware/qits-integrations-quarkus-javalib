@@ -289,7 +289,8 @@ public final class PublicClaimClient {
     try {
       live.yamux =
           new Yamux(
-              socket.getInputStream(), socket.getOutputStream(), socket, true, y -> live.ended());
+              socket.getInputStream(), socket.getOutputStream(), socket, true, y -> live.ended(),
+              gate::admit, gate::done, gate.maxOpen());
       live.control = live.yamux.open();
       sessions.add(live);
       capSessions(live);
@@ -455,12 +456,13 @@ public final class PublicClaimClient {
     try {
       Yamux.Stream s;
       while ((s = live.yamux.accept()) != null) {
-        if (!live.accepting || !gate.admit()) {
-          s.reset();
+        // Each stream arrives with its gate slot: the session admitted it.
+        if (!live.accepting) {
+          s.resetQueued();
+          gate.done();
           continue;
         }
         Yamux.Stream stream = s;
-        stream.admit(); // served: its own window is its allowance
         live.inflight.incrementAndGet();
         Thread.ofVirtual()
             .name("qits-public-request")
