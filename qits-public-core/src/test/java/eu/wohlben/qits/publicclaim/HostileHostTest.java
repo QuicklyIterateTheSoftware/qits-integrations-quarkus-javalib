@@ -589,11 +589,14 @@ class HostileHostTest {
   @Test
   void tinyDataFramesEndTheSession() throws Exception {
     PipedSession p = new PipedSession();
-    frame(p.peerOut, Yamux.WINDOW_UPDATE, Yamux.SYN, 2, 0);
+    // One write: the session ending mid-flood cannot fail the test's write.
+    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+    frame(buf, Yamux.WINDOW_UPDATE, Yamux.SYN, 2, 0);
     for (int i = 0; i < 4 * Yamux.SMALL_FRAME_GRACE; i++) {
-      frame(p.peerOut, Yamux.DATA, 0, 2, 1);
-      p.peerOut.write('x');
+      frame(buf, Yamux.DATA, 0, 2, 1);
+      buf.write('x');
     }
+    p.peerOut.write(buf.toByteArray());
     p.peerOut.flush();
     PublicClaimClientTest.eventually("the session ended", p.yamux::isClosed);
     assertTrue(String.valueOf(p.yamux.cause()).contains("data frames"), String.valueOf(p.yamux.cause()));
@@ -621,9 +624,12 @@ class HostileHostTest {
   @Test
   void aPingFloodEndsTheSession() throws Exception {
     PipedSession p = new PipedSession();
+    // One write: the session ending mid-flood cannot fail the test's write.
+    ByteArrayOutputStream buf = new ByteArrayOutputStream();
     for (int i = 0; i < 200; i++) {
-      frame(p.peerOut, Yamux.PING, Yamux.SYN, 0, i);
+      frame(buf, Yamux.PING, Yamux.SYN, 0, i);
     }
+    p.peerOut.write(buf.toByteArray());
     p.peerOut.flush();
     PublicClaimClientTest.eventually("the session ended", p.yamux::isClosed);
     assertTrue(String.valueOf(p.yamux.cause()).contains("pings"), String.valueOf(p.yamux.cause()));
