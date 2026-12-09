@@ -609,8 +609,13 @@ public final class Yamux implements Closeable {
       notifyAll();
     }
 
+    /**
+     * The session ended. A stream whose peer already sent FIN has every byte it will get: it reads
+     * on to the end of what it buffered and then -1, as Go's yamux does (qits-3579). Only a stream
+     * still waiting for the peer's data is cut.
+     */
     synchronized void abort() {
-      if (state != State.CLOSED) {
+      if (state != State.CLOSED && state != State.REMOTE_CLOSE) {
         state = State.RESET;
       }
       notifyAll();

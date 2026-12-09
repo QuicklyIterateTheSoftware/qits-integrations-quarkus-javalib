@@ -35,6 +35,8 @@ class PublicClaimClientTest {
   final TestPki publicCa = new TestPki("qits test public CA");
   final List<AutoCloseable> closing = new ArrayList<>();
   HttpServer service;
+  /** Set once a /slow request reached the service. */
+  final AtomicBoolean slowEntered = new AtomicBoolean();
 
   @BeforeEach
   void startService() throws IOException {
@@ -44,6 +46,7 @@ class PublicClaimClientTest {
         exchange -> {
           String path = exchange.getRequestURI().getPath();
           if (path.endsWith("/slow")) {
+            slowEntered.set(true);
             sleep(Duration.ofMillis(700));
           }
           byte[] body = ("hello " + path).getBytes(StandardCharsets.UTF_8);
@@ -269,7 +272,7 @@ class PublicClaimClientTest {
                     answers.add(e.toString());
                   }
                 });
-    sleep(Duration.ofMillis(100));
+    eventually("the request reached the service", slowEntered::get);
     c.stop();
     inFlight.join();
     assertEquals(List.of("HTTP/1.1 200 OK hello /a/slow"), answers);

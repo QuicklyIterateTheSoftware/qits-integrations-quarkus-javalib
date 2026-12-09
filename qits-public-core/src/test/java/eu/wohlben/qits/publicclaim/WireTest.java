@@ -2,6 +2,7 @@ package eu.wohlben.qits.publicclaim;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
@@ -240,6 +241,48 @@ class WireTest {
     feed.send(data.array());
     assertTrue(y.awaitEnd(5000));
     assertTrue(y.isClosed());
+  }
+
+  /**
+   * qits-3579: the peer answered and sent FIN, then the session ended before the answer was read.
+   * The answer is whole: it reads to its end, not as a reset.
+   */
+  @Test
+  void aStreamThePeerFinishedReadsToItsEndAfterTheSessionEnds() throws Exception {
+    Feed feed = new Feed();
+    Yamux y = new Yamux(feed, new Recorder(), () -> {}, false, null);
+    Yamux.Stream s = y.open();
+    feed.send(header(Yamux.WINDOW_UPDATE, Yamux.ACK, s.id(), 0));
+    feed.send(data(s.id(), RESPONSE));
+    feed.send(header(Yamux.WINDOW_UPDATE, Yamux.FIN, s.id(), 0));
+    feed.send(new byte[0]);
+    assertTrue(y.awaitEnd(5000));
+    assertArrayEquals(RESPONSE, readAll(s));
+  }
+
+  /** A stream the peer never finished is cut when the session ends: no truncated answer. */
+  @Test
+  void aStreamThePeerDidNotFinishIsResetWhenTheSessionEnds() throws Exception {
+    Feed feed = new Feed();
+    Yamux y = new Yamux(feed, new Recorder(), () -> {}, false, null);
+    Yamux.Stream s = y.open();
+    feed.send(header(Yamux.WINDOW_UPDATE, Yamux.ACK, s.id(), 0));
+    feed.send(data(s.id(), RESPONSE));
+    feed.send(new byte[0]);
+    assertTrue(y.awaitEnd(5000));
+    assertArrayEquals(RESPONSE, readN(s, RESPONSE.length));
+    IOException cut = assertThrows(IOException.class, () -> readAll(s));
+    assertEquals("stream " + s.id() + " was reset", cut.getMessage());
+  }
+
+  static byte[] header(byte type, int flags, int id, int length) {
+    return ByteBuffer.allocate(Yamux.HEADER).put((byte) 0).put(type).putShort((short) flags)
+        .putInt(id).putInt(length).array();
+  }
+
+  static byte[] data(int id, byte[] body) {
+    return ByteBuffer.allocate(Yamux.HEADER + body.length).put(header(Yamux.DATA, 0, id, body.length))
+        .put(body).array();
   }
 
   static String hex(byte[] b) {
