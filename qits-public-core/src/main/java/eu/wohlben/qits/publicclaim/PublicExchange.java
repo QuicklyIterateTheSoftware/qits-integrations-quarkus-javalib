@@ -145,6 +145,11 @@ final class PublicExchange {
     if (prefix == null) {
       throw new Refused(404, "404 page not found");
     }
+    // The body bound counts the bytes spliced; a compressed body would pass it and grow past it in
+    // a service that decompresses (ninth review). Only identity passes; the header is not sent.
+    if (head.compressed) {
+      throw new Refused(415, "415 a public request body is not compressed");
+    }
     if (head.contentLength > guard.maxBodyBytes()) {
       throw new Refused(413, "413 request body too large");
     }
@@ -295,7 +300,7 @@ final class PublicExchange {
   /** The parsed head. */
   private record Head(
       String method, String target, String path, List<String[]> headers, long contentLength,
-      boolean chunked) {}
+      boolean chunked, boolean compressed) {}
 
   private Head readHead() throws IOException, Refused {
     int budget = guard.maxHeaderBytes();
@@ -336,6 +341,7 @@ final class PublicExchange {
     long contentLength = -1;
     boolean chunked = false;
     boolean transferEncoding = false;
+    boolean compressed = false;
     while (true) {
       String line = in.line(budget);
       if (line == null) {
@@ -388,6 +394,14 @@ final class PublicExchange {
           transferEncoding = true;
           chunked = true;
         }
+        case "content-encoding" -> {
+          for (String coding : value.split(",")) {
+            String c = coding.strip();
+            if (!c.isEmpty() && !c.equalsIgnoreCase("identity")) {
+              compressed = true;
+            }
+          }
+        }
         case "upgrade" -> throw new Refused(400, "400 no upgrade on a public request");
         case "trailer" -> throw new Refused(400, "400 no trailers on a public request");
         case "connection" -> {
@@ -404,7 +418,7 @@ final class PublicExchange {
     if (chunked && contentLength >= 0) {
       throw new Refused(400, "400 Content-Length and Transfer-Encoding together");
     }
-    return new Head(method, target, path, headers, contentLength, chunked);
+    return new Head(method, target, path, headers, contentLength, chunked, compressed);
   }
 
   private static boolean token(String s) {
@@ -439,6 +453,7 @@ final class PublicExchange {
       case 400 -> "Bad Request";
       case 404 -> "Not Found";
       case 413 -> "Content Too Large";
+      case 415 -> "Unsupported Media Type";
       case 431 -> "Request Header Fields Too Large";
       case 502 -> "Bad Gateway";
       default -> "Error";

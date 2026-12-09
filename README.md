@@ -2274,13 +2274,15 @@ qits-public may open any number of streams and send any bytes on them. Per strea
   but HTTP/1.0 and 1.1, obs-fold, a bare CR or LF, a control byte other than HTAB (or DEL) in a
   header value, a space before a colon, Content-Length with
   Transfer-Encoding, two Content-Lengths, any Transfer-Encoding but `chunked`, and a `Trailer`
-  header.
+  header. **415** for any `Content-Encoding` but `identity`: the body bound counts the bytes the
+  client splices, and a compressed body would grow past it in a service that decompresses. The
+  header is never forwarded.
 - **reads one request and nothing after it**: no pipelining, no keep-alive. A chunked body is
   decoded and sent chunked again (a chunk size is 1 to 15 hex digits, nothing else: no sign, no
   space; 400 otherwise); trailers sent without a `Trailer` header are dropped.
 - **forwards an allowlist of headers**: `Accept`, `Accept-Charset`, `Accept-Encoding`,
   `Accept-Language`, `Cache-Control`, `Pragma`, `Content-Type`,
-  `Content-Encoding`, `Content-Language`, `Cookie` (without the platform's cookies, see
+  `Content-Language`, `Cookie` (without the platform's cookies, see
   **Credentials**), `User-Agent`, `Origin`, `Referer`,
   `If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`, `If-Range`, `Range`,
   `DNT`, `Upgrade-Insecure-Requests`, `Sec-Fetch-Dest`, `-Mode`, `-Site`, `-User`, `Sec-CH-*`.

@@ -53,7 +53,7 @@ public record Guard(
       Set.of(
           "accept", "accept-charset", "accept-encoding", "accept-language",
           "cache-control", "pragma",
-          "content-type", "content-encoding", "content-language",
+          "content-type", "content-language",
           "cookie", "user-agent", "origin", "referer",
           "if-match", "if-none-match", "if-modified-since", "if-unmodified-since", "if-range",
           "range", "dnt", "upgrade-insecure-requests",

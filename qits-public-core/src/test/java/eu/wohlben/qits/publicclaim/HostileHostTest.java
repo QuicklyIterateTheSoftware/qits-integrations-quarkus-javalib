@@ -413,6 +413,34 @@ class HostileHostTest {
     assertEquals("ab", new String(seen.get(0).body(), StandardCharsets.UTF_8));
   }
 
+  /**
+   * Ninth review: the body bound counts the bytes the client splices, so a compressed body would
+   * pass it and grow past it in a service that decompresses. Any Content-Encoding but identity is
+   * refused with 415, and the header never reaches the service.
+   */
+  @Test
+  void aCompressedBodyIsRefused() throws Exception {
+    Yamux y = claimed();
+    for (String encoding :
+        List.of("gzip", "GZIP", "deflate", "br", "zstd", "identity, gzip", "x-gzip", "compress")) {
+      String raw = "POST /svc/api/public/x HTTP/1.1\r\nHost: x\r\nContent-Encoding: " + encoding
+          + "\r\nContent-Length: 2\r\n\r\nab";
+      assertEquals(415, status(send(y, raw)), encoding);
+    }
+    String twice = "POST /svc/api/public/x HTTP/1.1\r\nHost: x\r\nContent-Encoding: identity\r\n"
+        + "Content-Encoding: gzip\r\nContent-Length: 2\r\n\r\nab";
+    assertEquals(415, status(send(y, twice)));
+    assertEquals(List.of(), seen);
+    for (String encoding : List.of("", "Content-Encoding: identity\r\n", "Content-Encoding: Identity\r\n")) {
+      seen.clear();
+      String raw = "POST /svc/api/public/x HTTP/1.1\r\nHost: x\r\n" + encoding
+          + "Content-Length: 2\r\n\r\nab";
+      assertEquals(200, status(send(y, raw)), encoding);
+      assertNull(seen.get(0).headers().get("content-encoding"), encoding);
+      assertEquals("ab", new String(seen.get(0).body(), StandardCharsets.UTF_8));
+    }
+  }
+
   @Test
   void anExtraHeaderPassesOnlyWhenNamed() throws Exception {
     guard = new Guard(null, List.of("X-Captcha-Token"), 0, 0, null, null, null, 0, null);
