@@ -654,51 +654,93 @@ class HostileHostTest {
     assertEquals(0, unread(p.yamux));
   }
 
-  /**
-   * Fourth review: 48 uploads nobody reads yet fit; past the budget only the overrunning stream is
-   * reset, and the session lives on.
-   */
+  /** Fourth review: 48 served uploads nobody reads yet fit, and nothing is reset. */
   @Test
-  void theBudgetResetsTheOverrunningStreamOnly() throws Exception {
+  void slowServedUploadsAllFit() throws Exception {
     PipedSession p = new PipedSession();
     List<Yamux.Stream> held = new CopyOnWriteArrayList<>();
     Thread.ofVirtual().start(() -> {
       try {
         Yamux.Stream st;
         while ((st = p.yamux.accept()) != null) {
-          held.add(st); // accepted, never read: a slow upload
+          admit(st);
+          held.add(st); // served, never read: a slow upload
         }
-      } catch (IOException ignored) {
+      } catch (Exception ignored) {
         // ended
       }
     });
+    for (int i = 0; i < 48; i++) {
+      frame(p.peerOut, Yamux.WINDOW_UPDATE, Yamux.SYN, 2 + 2 * i, 0);
+    }
+    p.peerOut.flush();
+    PublicClaimClientTest.eventually("48 accepted", () -> held.size() == 48);
     byte[] data = new byte[Yamux.WINDOW];
     for (int i = 0; i < 48; i++) {
-      frame(p.peerOut, Yamux.DATA, Yamux.SYN, 2 + 2 * i, data.length);
+      frame(p.peerOut, Yamux.DATA, 0, 2 + 2 * i, data.length);
       p.peerOut.write(data);
       p.peerOut.flush();
     }
-    PublicClaimClientTest.eventually("48 windows buffered", () -> {
-      try {
-        return unread(p.yamux) == 48L * Yamux.WINDOW;
-      } catch (Exception e) {
-        return false;
-      }
-    });
+    for (Yamux.Stream st : held) {
+      assertEquals(Yamux.WINDOW, st.input().readNBytes(Yamux.WINDOW).length);
+    }
     assertFalse(p.yamux.isClosed(), String.valueOf(p.yamux.cause()));
-    // 64 windows is the default budget (the stream cap times the window); two more overrun.
-    for (int i = 48; i < 66; i++) {
-      frame(p.peerOut, Yamux.DATA, Yamux.SYN, 2 + 2 * i, data.length);
-      p.peerOut.write(data);
-      p.peerOut.flush();
-    }
-    PublicClaimClientTest.eventually("the overrun reset", () -> resetSent(p, 2 + 2 * 64));
-    assertTrue(resetSent(p, 2 + 2 * 65));
-    for (int i = 0; i < 64; i++) {
+    for (int i = 0; i < 48; i++) {
       assertFalse(resetSent(p, 2 + 2 * i), "stream " + (2 + 2 * i));
     }
+  }
+
+  static void admit(Yamux.Stream s) throws Exception {
+    try {
+      Yamux.Stream.class.getMethod("admit").invoke(s);
+    } catch (NoSuchMethodException older) {
+      // a version without admission
+    }
+  }
+
+  /**
+   * Fifth review: with the backlog full of unread data, every served stream and the control stream
+   * still receive a full window, and nothing served is reset; only streams nobody admitted are.
+   */
+  @Test
+  void servedAndControlStreamsKeepTheirWindow() throws Exception {
+    PipedSession p = new PipedSession();
+    Yamux.Stream control = p.yamux.open(); // id 1, opened by this side
+    byte[] data = new byte[Yamux.WINDOW];
+    List<Yamux.Stream> served = new ArrayList<>();
+    for (int i = 0; i < 4; i++) {
+      frame(p.peerOut, Yamux.WINDOW_UPDATE, Yamux.SYN, 2 + 2 * i, 0);
+    }
+    p.peerOut.flush();
+    for (int i = 0; i < 4; i++) {
+      Yamux.Stream s = p.yamux.accept();
+      admit(s);
+      served.add(s);
+    }
+    // 70 streams nobody admits, each with a full window: far past any shared budget.
+    for (int i = 0; i < 70; i++) {
+      frame(p.peerOut, Yamux.DATA, Yamux.SYN, 100 + 2 * i, data.length);
+      p.peerOut.write(data);
+      p.peerOut.flush();
+    }
+    for (Yamux.Stream s : served) {
+      frame(p.peerOut, Yamux.DATA, 0, s.id(), data.length);
+      p.peerOut.write(data);
+    }
+    frame(p.peerOut, Yamux.DATA, 0, control.id(), data.length);
+    p.peerOut.write(data);
+    p.peerOut.flush();
+    for (Yamux.Stream s : served) {
+      assertEquals(Yamux.WINDOW, s.input().readNBytes(Yamux.WINDOW).length, "stream " + s.id());
+    }
+    assertEquals(Yamux.WINDOW, control.input().readNBytes(Yamux.WINDOW).length);
     assertFalse(p.yamux.isClosed(), String.valueOf(p.yamux.cause()));
-    assertTrue(unread(p.yamux) <= 64L * Yamux.WINDOW);
+    for (Yamux.Stream s : served) {
+      assertFalse(resetSent(p, s.id()), "served stream " + s.id() + " was reset");
+    }
+    assertFalse(resetSent(p, control.id()));
+    assertTrue(framesFrom(p).stream().anyMatch(f -> (f[1] & Yamux.RST) != 0 && f[2] >= 100),
+        "nothing past the shared budget was reset");
   }
 
   /** Fourth review: resetting a stream the peer already reset gives its bytes back. */

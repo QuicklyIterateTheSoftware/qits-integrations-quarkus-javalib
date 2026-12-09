@@ -2299,8 +2299,10 @@ The yamux layer holds too. A limit that one stream can reach resets that stream 
 session: an anonymous client can make qits-public send any request, and must not cut the other
 users of the service.
 
-- **Per stream (reset):** data past the shared budget of bytes not yet read, `(max-streams + 2)` ×
-  256 KiB over all sessions, so the streams served and the two control streams always fit; more
+- **Own allowance:** each served stream and each control stream keeps its own window of 256 KiB,
+  which no other stream can use. Only streams not admitted yet (waiting to be accepted) share a
+  budget of 4 MiB over all sessions; a stream refused over the caps is reset at once.
+- **Per stream (reset):** data past that shared budget, on a stream not admitted; more
   than 1024 data frames averaging under 32 bytes (a body sent in 1-byte chunks); a stream over the
   accept backlog of 64. A stream buffers in one array that grows with its bytes up to the window,
   never one per frame.

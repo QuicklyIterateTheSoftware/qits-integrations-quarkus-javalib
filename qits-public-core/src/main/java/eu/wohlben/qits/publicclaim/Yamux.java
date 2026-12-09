@@ -57,11 +57,13 @@ public final class Yamux implements Closeable {
   static final int ACCEPT_BACKLOG = 64;
 
   /**
-   * The default budget of bytes received and not yet read, over all streams that share it: a data
-   * frame that would pass it resets its own stream, never the session. The claim client shares one
-   * budget of {@code maxStreams} windows across its sessions, so the streams it serves always fit.
+   * The budget of bytes received and not yet read on streams the peer opened and nobody admitted
+   * yet, over all streams that share it: a data frame that would pass it resets its own stream,
+   * never the session. An admitted stream (served, see {@link Stream#admit()}) and a stream this
+   * side opened (the control stream) are outside it: the window gives each its own allowance, which
+   * no other stream can use. The claim client shares one budget across its sessions.
    */
-  static final long DEFAULT_BUDGET = 64L * WINDOW;
+  static final long DEFAULT_BUDGET = 16L * WINDOW;
 
   /** Bytes received and not yet read, shared by the streams of one or more sessions. */
   static final class Budget {
@@ -232,6 +234,7 @@ public final class Yamux implements Closeable {
       streams.put(s.id, s);
     }
     s.state = State.SYN_SENT;
+    s.admitted = true; // this side opened it: its own window is its allowance
     frame(WINDOW_UPDATE, SYN, s.id, 0, null, 0);
     return s;
   }
@@ -461,6 +464,8 @@ public final class Yamux implements Closeable {
     private int head;
     private long dataFrames;
     private long dataBytes;
+    /** Outside the shared budget: served, or opened by this side. */
+    private boolean admitted;
     private int recvWindow = WINDOW;
     private int sendWindow = WINDOW;
     private boolean discard;
@@ -494,7 +499,9 @@ public final class Yamux implements Closeable {
         System.arraycopy(ring, head, b, off, n);
         head = (head + n) % ring.length;
         bufferedBytes -= n;
-        session.budget.give(n);
+        if (!admitted) {
+          session.budget.give(n);
+        }
         if (bufferedBytes == 0) {
           head = 0;
         }
@@ -625,7 +632,7 @@ public final class Yamux implements Closeable {
         throw new IOException("stream " + id + " overran its window");
       }
       recvWindow -= length;
-      if (!session.budget.take(length)) {
+      if (!admitted && !session.budget.take(length)) {
         return "the budget of " + session.budget.limit + " unread bytes is spent";
       }
       int need = bufferedBytes + length;
@@ -646,6 +653,17 @@ public final class Yamux implements Closeable {
       bufferedBytes += length;
       notifyAll();
       return null;
+    }
+
+    /**
+     * Serves this stream: what it holds leaves the shared budget, and from now on its own window
+     * (256 KiB) is its allowance.
+     */
+    public synchronized void admit() {
+      if (!admitted) {
+        admitted = true;
+        session.budget.give(bufferedBytes);
+      }
     }
 
     /** Resets on the reader thread: drops, forgets and queues the RST, never writes itself. */
@@ -708,7 +726,9 @@ public final class Yamux implements Closeable {
     private synchronized void drop() {
       discard = true;
       ring = new byte[0];
-      session.budget.give(bufferedBytes);
+      if (!admitted) {
+        session.budget.give(bufferedBytes);
+      }
       bufferedBytes = 0;
       head = 0;
     }

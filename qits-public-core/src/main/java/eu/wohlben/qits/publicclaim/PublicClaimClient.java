@@ -146,7 +146,7 @@ public final class PublicClaimClient {
    * again does not get a fresh cap per session.
    */
   private final StreamGate gate;
-  /** Bytes received and not yet read, shared by every session; served streams always fit. */
+  /** Bytes not yet read on streams not admitted yet, shared by every session. */
   private final Yamux.Budget budget;
   /** Warnings about what qits-public wrote: at most one a second. */
   private final HostWarnings hostWarnings = new HostWarnings();
@@ -161,8 +161,8 @@ public final class PublicClaimClient {
   public PublicClaimClient(Options options) {
     this.options = options;
     this.gate = new StreamGate(options.guard().maxStreams(), options.guard().streamsPerSecond());
-    // A full window for every stream served and one for each session's control stream.
-    this.budget = new Yamux.Budget((long) (options.guard().maxStreams() + MAX_SESSIONS) * Yamux.WINDOW);
+    // Streams not admitted yet share this; served and control streams keep their own window.
+    this.budget = new Yamux.Budget(Yamux.DEFAULT_BUDGET);
     try {
       TrustManager trust = options.trustManager();
       if (trust == null) {
@@ -451,6 +451,7 @@ public final class PublicClaimClient {
           continue;
         }
         Yamux.Stream stream = s;
+        stream.admit(); // served: its own window is its allowance
         live.inflight.incrementAndGet();
         Thread.ofVirtual()
             .name("qits-public-request")
