@@ -1594,6 +1594,99 @@ they are.
   `qits` client at a local stub (`StubPlatform` in this module's tests is the shape), and asserts a
   POST to each of `/v1/traces`, `/v1/logs` and `/v1/metrics` carrying `Authorization: Bearer`.
 
+## Out of memory: heap dump and exit
+
+The jar ships a native-image descriptor (qits-3684), so every native service that depends on this
+module is built with these settings:
+
+```properties
+# META-INF/native-image/eu.wohlben.qits/qits-telemetry-core/native-image.properties
+Args = --enable-monitoring=heapdump \
+       -R:+HeapDumpOnOutOfMemoryError \
+       -R:HeapDumpPath=/tmp \
+       -R:+ExitOnOutOfMemoryError
+```
+
+- `--enable-monitoring=heapdump` compiles heap-dump support into the binary. Without it,
+  `-XX:+HeapDumpOnOutOfMemoryError` is not even an option the binary accepts ("Could not find
+  option"), so it cannot be added at run time later.
+- `-R:` changes the **runtime default** of an option, so no ENTRYPOINT has to name it. The first
+  `OutOfMemoryError` for lack of Java heap writes a dump to `/tmp`, then the process exits with code
+  3. This happens in whichever thread hits it. A worker thread that would catch the error and keep
+  the process limping along (qits-3680) never gets to its `catch`. Swarm restarts the task.
+- **Dump first, then exit.** `OutOfMemoryUtil.reportOutOfMemoryError0` (substratevm) writes the
+  dump synchronously and calls `exit(3)` only after it returns. The proof below found every dump
+  complete.
+
+**Why a descriptor and not a `quarkus.native.*` key.** A default in this module's
+`microprofile-config.properties` sits at ordinal 100. A service that sets the same key in its
+`application.properties` (250) replaces it, it does not add to it. qits-maintenance sets
+`quarkus.native.additional-build-args-append`, and qits-projects and qits-system (also qits-ci-daemon)
+set `quarkus.native.additional-build-args`. native-image instead merges the `Args` of every jar's
+`META-INF/native-image/**/native-image.properties` with its command line. Whatever a service passes
+is added to these, and it cannot cancel them by accident. qits-maintenance's own
+`-R:+ExitOnOutOfMemoryError` (qits-3036) is now redundant but harmless.
+
+**Who gets it.** Each service gets it with the qits-maintenance bump that moves it to this version.
+No service repository changes. qits-observability-service does not depend on this module, so it does
+not get it. A service that wants different behaviour overrides it on its ENTRYPOINT at run time:
+`-XX:-ExitOnOutOfMemoryError`, `-XX:-HeapDumpOnOutOfMemoryError`, `-XX:HeapDumpPath=<dir>`.
+
+**Where the dump lands.** `/tmp/svm-heapdump-<pid>-OOME.hprof` (mode 0600), inside the dead task
+container's writable layer. The dump goes to `/tmp` because the images run as UID 1001 and `/work`
+is owned by root. The pid is the one inside the container. A binary started by an exec-form
+ENTRYPOINT with no init is pid 1, so expect `svm-heapdump-1-OOME.hprof`. Swarm keeps exited task
+containers up to its task-history limit (5 by default). qits-deployments sets no limit and prunes
+nothing, so the dump survives the restart. A named volume would have needed a `volumes:` line in
+every service. That was rejected for that reason.
+
+**Size.** The dump holds the heap in use when the error is thrown, plus the image heap (9.6 MB
+for the probe below; a service's is the "image heap" line of its native build output). It is
+written to disk, not held in memory. A native image sizes its max heap at 80% of the
+container's memory limit (≈205 MB at 256m). Where the ENTRYPOINT sets
+`-XX:MaximumHeapSizePercent=50` (qits-idp, qits-certificates, qits-events) it is 50% (≈128 MB at
+256m). Measured with a probe that holds 1 MiB arrays until it runs out (Mandrel 25.0.5.1):
+
+| `-Xmx` | dump | |
+| --- | --- | --- |
+| 32m | 43 MB | |
+| 64m | 78 MB | |
+| 128m | 144 MB | |
+| 205m | 261 MB | 80% of a 256m limit |
+| 256m | 312 MB | |
+
+The probe's live heap came out at or slightly above `-Xmx`, which is why the dump is larger than the
+max heap. Budget about 1.1–1.3 × the max heap, plus the image heap, of disk per dump in the
+container's writable layer.
+
+**How to read one.** `qits targets docker` cannot, because it only answers for the target runner's
+own containers. A person with docker on the swarm node does:
+
+```sh
+docker ps -a --filter name=<application> --format '{{.ID}} {{.Status}} {{.Names}}'
+docker logs <id>        # the OOM, the dump and the exit (below)
+docker cp <id>:/tmp/svm-heapdump-<pid>-OOME.hprof .
+```
+
+Open the file in VisualVM or Eclipse MAT. The log ends like this:
+
+```
+Dumping heap to /tmp/svm-heapdump-24468-OOME.hprof ...
+Heap dump file created [43194348 bytes in 0.231 secs]
+Terminating due to java.lang.OutOfMemoryError: Garbage-collected heap size exceeded. Consider increasing the maximum Java heap size, for example with '-Xmx'.
+```
+
+**How it is proven.** This repository builds no application, so the proof was made by hand with
+Mandrel 25.0.5.1 (jdk-25). The built `qits-telemetry-core` jar went on the classpath of a plain
+`main` probe, and `native-image --verbose` showed the descriptor's four arguments taken from the
+jar. The probe ran out of memory twice: once on the main thread, and once in a worker thread that
+catches the error while main waits on. Both times it wrote a complete hprof
+(`JAVA PROFILE 1.0.2`, ending in `HEAP_DUMP_END`) and exited 3. The same probe built without the
+jar printed no dump, and in the worker case it kept running and exited 0. Note that
+`-XX:PrintFlags=` lists an option's declared default, not the one set with `-R:`, so it still shows
+these options as disabled. Their behaviour is the proof. qits-maintenance-service has built with
+`-R:+ExitOnOutOfMemoryError` on Mandrel jdk-25 since qits-3036.
+
 ## Tests
 
 `./mvnw -pl qits-telemetry-core verify`. `TelemetryExportTest` runs a full Quarkus application
