@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<extensions>
+    <!-- Sets os.detected.* for every build, as Netty's own build does. netty-transport-native-epoll's pom
+         names its unix-common dependency by ${os.detected.name}-${os.detected.arch}; without the properties
+         dependency:go-offline asks for that literal classifier and fails (qits-3756). -->
+    <extension>
+        <groupId>kr.motd.maven</groupId>
+        <artifactId>os-maven-plugin</artifactId>
+        <version>1.7.1</version>
+    </extension>
+</extensions>
