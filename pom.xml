@@ -19,6 +19,10 @@
          version and the JDK release in step with the services — a consuming reactor imports the
          service's BOM, not this one, and a drift shows up there as a resolution surprise.
 
+         Modules leave BOM-managed versions out. Since qits-3888 qits-release resolves the BOMs
+         imported below into each published pom, so every dependency a consumer reads carries its
+         version and exclusions, and it refuses to publish a pom that does not.
+
          Trimmed to what library modules need. The monorepo's app-wide machinery is intentionally
          absent (spotless, enforcer, surefire chunking, the build-cache extension), and so is
          `quarkus-maven-plugin`: nothing here is packaged as an application, and `quarkus-junit5`
