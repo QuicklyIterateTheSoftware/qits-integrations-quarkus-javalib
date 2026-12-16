@@ -1,6 +1,5 @@
 package eu.wohlben.qits.ingress;
 
-import eu.wohlben.qits.ingress.tls.WildcardListener;
 import io.vertx.core.Future;
 import io.vertx.core.http.HttpHeaders;
 import io.vertx.core.http.HttpServerRequest;
@@ -65,8 +64,6 @@ public class IngressFilter {
 
   @Inject Sessions sessions;
 
-  @Inject WildcardListener wildcardListener;
-
   @ConfigProperty(name = "quarkus.http.non-application-root-path", defaultValue = "/q")
   String nonApplicationRootPath;
 
@@ -77,10 +74,7 @@ public class IngressFilter {
   private Misdirected misdirected;
 
   void register(@Observes Router router) {
-    misdirected =
-        wildcardListener.wanted()
-            ? new Misdirected(Paths.entries(config.hosts()), wildcardListener::arrivedHere)
-            : new Misdirected(Paths.entries(config.hosts()));
+    misdirected = new Misdirected(Paths.entries(config.hosts()));
     sessionPaths = Paths.entries(config.sessionPaths());
     List<String> open = new ArrayList<>(Paths.health(nonApplicationRootPath));
     open.addAll(Paths.entries(config.anonymousPaths()));

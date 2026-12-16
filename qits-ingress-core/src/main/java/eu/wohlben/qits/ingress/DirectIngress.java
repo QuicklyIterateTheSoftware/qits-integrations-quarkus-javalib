@@ -1,6 +1,5 @@
 package eu.wohlben.qits.ingress;
 
-import eu.wohlben.qits.ingress.tls.WildcardListener;
 import eu.wohlben.qits.ingress.tls.WildcardTls;
 import io.smallrye.config.ConfigSourceContext;
 import io.smallrye.config.ConfigSourceFactory;
@@ -23,8 +22,7 @@ import org.eclipse.microprofile.config.spi.ConfigSource;
  *
  * <ul>
  *   <li>TLS on 443 from the {@value WildcardTls#NAME} configuration, which {@link WildcardTls}
- *       fills from the certificate source. With {@value #SEPARATE_LISTENER}{@code =true} this
- *       source sets no HTTP server key, and {@link WildcardListener} serves 443 instead;
+ *       fills from the certificate source;
  *   <li>the gate on every port, health left open;
  *   <li>CORS for the platform's private pages;
  *   <li>421 for a TLS request to a name not in {@value #SERVED_HOSTS};
@@ -77,9 +75,6 @@ public class DirectIngress implements ConfigSourceFactory {
 
   static final String SHUTDOWN_DELAY = "5s";
 
-  /** The opt-in for a separate wildcard listener; see {@link IngressConfig.Tls#separateListener}. */
-  public static final String SEPARATE_LISTENER = "qits.ingress.tls.separate-listener";
-
   @Override
   public Iterable<ConfigSource> getConfigSources(ConfigSourceContext context) {
     Map<String, String> properties = properties(name -> value(context, name));
@@ -110,10 +105,8 @@ public class DirectIngress implements ConfigSourceFactory {
       return Map.of();
     }
     Map<String, String> properties = new LinkedHashMap<>();
-    if (!separateListener(lookup)) {
-      properties.put("quarkus.http.tls-configuration-name", WildcardTls.NAME);
-      properties.put("quarkus.http.ssl-port", "443");
-    }
+    properties.put("quarkus.http.tls-configuration-name", WildcardTls.NAME);
+    properties.put("quarkus.http.ssl-port", "443");
     properties.put("qits.ingress.auth.enabled", "true");
     properties.put("qits.ingress.cors.enabled", "true");
     properties.put("qits.ingress.shutdown.delay", SHUTDOWN_DELAY);
@@ -122,15 +115,6 @@ public class DirectIngress implements ConfigSourceFactory {
       properties.put("qits.ingress.hosts", hosts.strip());
     }
     return properties;
-  }
-
-  /**
-   * Whether the service serves the wildcard certificate on a listener of this module's own ({@value
-   * #SEPARATE_LISTENER}), leaving its HTTP server's TLS port to itself.
-   */
-  public static boolean separateListener(Function<String, String> lookup) {
-    String value = lookup.apply(SEPARATE_LISTENER);
-    return value != null && value.strip().toLowerCase(Locale.ROOT).equals("true");
   }
 
   private static String value(ConfigSourceContext context, String name) {

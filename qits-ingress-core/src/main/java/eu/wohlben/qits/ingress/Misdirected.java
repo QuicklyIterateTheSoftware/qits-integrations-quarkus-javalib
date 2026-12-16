@@ -10,7 +10,6 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Predicate;
 import org.jboss.logging.Logger;
 
 /**
@@ -23,9 +22,7 @@ import org.jboss.logging.Logger;
  * the connection then gets a GOAWAY, so pooled clients stop reusing it; open streams finish.
  *
  * <p>Only TLS is checked. The plain port serves the deployer's health check on {@code localhost}
- * and an edge that still hands requests over, neither of which is misdirected. With a separate
- * wildcard listener ({@code qits.ingress.tls.separate-listener}) only that listener is checked: the
- * service's own TLS port answers its own names, such as a wire alias.
+ * and an edge that still hands requests over, neither of which is misdirected.
  */
 final class Misdirected {
 
@@ -42,16 +39,8 @@ final class Misdirected {
 
   private final List<String> hosts;
 
-  /** Which requests are checked: every TLS request, or those on the separate wildcard listener. */
-  private final Predicate<HttpServerRequest> checked;
-
   Misdirected(List<String> hosts) {
-    this(hosts, HttpServerRequest::isSSL);
-  }
-
-  Misdirected(List<String> hosts, Predicate<HttpServerRequest> checked) {
     this.hosts = hosts.stream().map(host -> host.strip().toLowerCase(Locale.ROOT)).toList();
-    this.checked = checked;
   }
 
   boolean enabled() {
@@ -60,7 +49,7 @@ final class Misdirected {
 
   /** Whether this request must be answered 421. */
   boolean misdirected(HttpServerRequest request) {
-    if (hosts.isEmpty() || !checked.test(request)) {
+    if (hosts.isEmpty() || !request.isSSL()) {
       return false;
     }
     return !ownName(hostOf(request), hosts);
