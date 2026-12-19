@@ -31,15 +31,15 @@ class CredentialRulesTest {
   @Test
   void theRealmChallengePointsBackAtThisSameHostsTokenEndpoint() {
     assertEquals(
-        "Bearer realm=\"https://mirror.qits.example.com/token\",service=\"mirror.qits.example.com\"",
-        Credentials.bearerChallenge("https", "mirror.qits.example.com", Credentials.NO_CREDENTIAL));
+        "Bearer realm=\"https://registry.qits.example.com/token\",service=\"registry.qits.example.com\"",
+        Credentials.bearerChallenge("https", "registry.qits.example.com", Credentials.NO_CREDENTIAL));
   }
 
   @Test
   void theBasicChallengeNamesTheSameAuthorityTheBearerOneServes() {
     assertEquals(
-        "Basic realm=\"mirror.qits.example.com\"",
-        Credentials.basicChallenge("mirror.qits.example.com"));
+        "Basic realm=\"registry.qits.example.com\"",
+        Credentials.basicChallenge("registry.qits.example.com"));
   }
 
   @Test
@@ -64,7 +64,7 @@ class CredentialRulesTest {
         "evil.example.comrealmhttp:attacker",
         Credentials.safeAuthority("evil.example.com\",realm=\"http://attacker"));
     assertEquals("", Credentials.safeAuthority(null));
-    assertEquals("mirror.qits.example.com:443", Credentials.safeAuthority("mirror.qits.example.com:443"));
+    assertEquals("registry.qits.example.com:443", Credentials.safeAuthority("registry.qits.example.com:443"));
   }
 
   @Test

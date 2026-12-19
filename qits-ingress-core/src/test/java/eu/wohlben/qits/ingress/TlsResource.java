@@ -27,7 +27,7 @@ public class TlsResource implements QuarkusTestResourceLifecycleManager {
         "QITS_TLS_CERT_FILE", files.cert.toString(),
         "QITS_TLS_KEY_FILE", files.key.toString(),
         // Comma-separated full names, as the deployer writes them; a second name checks the list.
-        "QITS_SERVED_HOSTS", TlsProfile.HOST + ",mirror.dev.qits." + TlsProfile.DOMAIN,
+        "QITS_SERVED_HOSTS", TlsProfile.HOST + ",registry.dev.qits." + TlsProfile.DOMAIN,
         "QITS_DOMAIN", TlsProfile.DOMAIN);
   }
 

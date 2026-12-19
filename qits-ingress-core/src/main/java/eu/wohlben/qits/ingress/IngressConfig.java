@@ -58,7 +58,7 @@ public interface IngressConfig {
   Cors cors();
 
   /**
-   * The names this service answers on TLS, for example {@code mirror.qits.example.com}. A TLS
+   * The names this service answers on TLS, for example {@code registry.qits.example.com}. A TLS
    * request for any other Host gets 421. Empty: no check. The plain port is never checked. In
    * direct ingress the default is the deployer's {@code QITS_SERVED_HOSTS}.
    */

@@ -14,7 +14,7 @@ public class TlsProfile implements QuarkusTestProfile {
 
   static final String DOMAIN = "example.test";
 
-  static final String HOST = "mirror.qits." + DOMAIN;
+  static final String HOST = "registry.qits." + DOMAIN;
 
   @Override
   public Map<String, String> getConfigOverrides() {

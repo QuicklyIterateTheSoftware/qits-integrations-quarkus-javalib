@@ -155,8 +155,8 @@ class TlsTest {
   void aNameNotServedOnTlsIs421OnBothProtocolsAndThePlainPortIsNotChecked() throws Exception {
     assertEquals(421, get(tls, true, "ci.qits.example.test", HttpVersion.HTTP_1_1).status());
     assertEquals(421, get(tls, true, "ci.qits.example.test", HttpVersion.HTTP_2).status());
-    assertEquals(200, get(tls, true, "MIRROR.qits.example.test", HttpVersion.HTTP_2).status());
-    assertEquals(200, get(tls, true, "mirror.dev.qits.example.test", HttpVersion.HTTP_1_1).status());
+    assertEquals(200, get(tls, true, "REGISTRY.qits.example.test", HttpVersion.HTTP_2).status());
+    assertEquals(200, get(tls, true, "registry.dev.qits.example.test", HttpVersion.HTTP_1_1).status());
     assertEquals(200, get(plain, false, "ci.qits.example.test", HttpVersion.HTTP_1_1).status());
   }
 

@@ -17,7 +17,7 @@ class DirectIngressTest {
     Map<String, String> values = new HashMap<>();
     values.put("QITS_TLS_CERT_FILE", "/run/secrets/qits-tls.crt");
     values.put("QITS_TLS_KEY_FILE", "/run/secrets/qits-tls.key");
-    values.put("QITS_SERVED_HOSTS", "mirror.qits.example.test");
+    values.put("QITS_SERVED_HOSTS", "registry.qits.example.test");
     return values;
   }
 
@@ -45,7 +45,7 @@ class DirectIngressTest {
     assertEquals("true", added.get("qits.ingress.auth.enabled"));
     assertEquals("true", added.get("qits.ingress.cors.enabled"));
     assertEquals("5s", added.get("qits.ingress.shutdown.delay"));
-    assertEquals("mirror.qits.example.test", added.get("qits.ingress.hosts"));
+    assertEquals("registry.qits.example.test", added.get("qits.ingress.hosts"));
     assertFalse(added.containsKey("qits.ingress.docker-realm"), "the realm stays opt-in");
     assertFalse(added.containsKey("qits.ingress.session-paths"), "the session gate stays opt-in");
   }
