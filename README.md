@@ -2636,3 +2636,31 @@ can lag until this runs locally again. `compareOrWritePactFile` masks `qits-via.
 sides before comparing: when that is the only difference, it rewrites the committed file in
 place (no `-Dgolden.update` needed) and prints `via version refreshed <old> → <new>` instead of
 failing. Any other difference, even one that also touches the version, still fails as before.
+
+**The excluded-calls report** (ticket qits-3877). A hand-written outbound-call guard
+(`OutboundCallsGuardTest`, `ClientCallsGuardTest`) commits the calls it lets through without a
+pact in `docs/excluded-calls.json`, the same formatVersion 1 file qits-integrations-golib's
+`contracts.Guard` writes, with `"guard": "java"`. The guard knows its call sites, so it hands each
+exclusion over itself:
+
+```java
+@Test void theExcludedCallsReportIsCurrent() {
+  ExcludedCalls.forRepository(repositoryRoot(), "qits-docs-service")
+      .callSite("DocsUpstream.open", "builds the client and sends nothing",
+          List.of("src/main/java/eu/wohlben/qits/docs/DocsUpstream.java:41"), 1)
+      .libraryExempt("qits-telemetry-core", "OTLP telemetry, a stream no pact describes",
+          List.of("pom.xml"), 1)
+      .verify();
+}
+```
+
+- A Java call site is a method (or a class, when the guard only knows clients). `where` is the
+  repo-relative `path:line` positions the guard can attribute to it (a bare path when it knows no
+  line), deduplicated and sorted by file then line; `count` is the calls made there and is never
+  less than the distinct positions.
+- An exclusion that matches nothing goes in with no positions and a count of 0, or through
+  `stale(kind, name, reason)`; it is reported `"stale": true`, not failed.
+- Entries are sorted by kind (`call-site`, `library`, `library-exempt`) then name, rendered with a
+  two-space indent, no HTML escaping and a trailing newline.
+- `verify()` writes `.qits-reports/excluded-calls.json` on every run, then fails when the committed
+  file is missing or differs; `QITS_GOLDEN_UPDATE=true` (or `-Dgolden.update=true`) rewrites it.
