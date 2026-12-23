@@ -1532,7 +1532,7 @@ So a second `LogRecordExporter` or `MetricExporter` bean in a service would be a
 | Key | Default | |
 | --- | --- | --- |
 | `qits.telemetry.endpoint` | `https://observability.qits.${QITS_DOMAIN}/observability/api/otel` | The OTLP base. `/v1/traces`, `/v1/logs` and `/v1/metrics` are appended, which are `OtelReceiverResource`'s routes. |
-| `qits.telemetry.bearer.enabled` | `true` | `false` is the opt-out: no Authorization header, and the oidc client is never touched. |
+| `qits.telemetry.bearer.enabled` | `true` | `false` is the opt-out: no Authorization header, and the oidc client is never touched. A public host gets none either (qits-5005). |
 | `qits.telemetry.bearer.client` | `qits` | Which `quarkus.oidc-client.<name>` mints the token. |
 | `qits.telemetry.bearer.timeout` | `5S` | The longest one export waits for a token that is not cached. A cached token answers at once. |
 | `qits.telemetry.timeout` | `10S` | The export request's timeout. |
@@ -1890,7 +1890,7 @@ workload.current()     // Optional<Current>: certificate, chain, serial, princip
 | `qits.trust.poll` | `10m` | The pause between fetches once a bundle is held. |
 | `qits.trust.initial-retry` | `30s` | The pause between fetches while no bundle is held yet (never fetched successfully). |
 | `qits.trust.timeout` | `10S` | One fetch's request timeout. |
-| `qits.trust.bearer.enabled` | `true` | `false` sends no Authorization header. |
+| `qits.trust.bearer.enabled` | `true` | `false` sends no Authorization header. A public host gets none either (qits-5005). |
 | `qits.trust.bearer.client` | `qits` | Which `quarkus.oidc-client.<name>` mints the token. |
 | `qits.trust.bearer.timeout` | `5S` | The longest one fetch waits for a token that is not cached. |
 | `qits.workload-certificate.enabled` | `false` | `true` keeps the service's workload certificate. |
@@ -2191,9 +2191,21 @@ client.
 bearer and the login return host admit only these hosts: the door `qits.<domain>`, and one
 application `<app>.qits.<domain>` (one label, not `public`), https with no port (not even `:443`).
 Never admitted: the apex `<domain>` and `node.<domain>` (both resolve to the public address, where
-qits-public answers), qits-public's `public.qits.<domain>` and every name under it,
+qits-public answers), the public hosts `public.<domain>` (approved public endpoints, qits-5005) and
+qits-public's `public.qits.<domain>` with every name under them,
 `Origin: null`, deeper names, and other projects' hosts. A login for any other host returns to
-`qits.<domain>`, and a 401 on qits-public's host names no realm there. `PlatformHosts.PUBLIC_LABEL` is the one place the label is named.
+`qits.<domain>`, and a 401 on a public host names no realm there. A request whose `Host` or
+`X-Forwarded-Host` is a public host has no session, whatever cookie it carries.
+
+**A public host gets no platform credential**, also when the configuration names it: qits-telemetry-core
+exports without a bearer, qits-trust-core fetches anchors without one and asks for no workload
+certificate, and the gate's calls to idp fail (503). None of these clients follows a redirect. Case, a
+trailing dot, a port and user information make no difference; a host name with a letter outside ASCII
+counts as public, so write it in its `xn--` form. Without `QITS_DOMAIN` no host is known to be public.
+qits-http-core sends what the caller sets: an `Authorization` header of your own is yours to answer for.
+The rule is `PublicHosts`, copied in the three modules (`PublicHostsTest` holds them equal). It decides as
+qits-integrations-golib's `isPublicHost`; `testdata/public-hosts.tsv` is the same file in both
+repositories, and both test it. Change both together.
 
 ## The WebSocket bearer
 

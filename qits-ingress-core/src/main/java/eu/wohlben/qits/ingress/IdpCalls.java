@@ -124,6 +124,12 @@ public class IdpCalls {
   }
 
   private Future<Answer> patiently(String endpoint, Supplier<Future<Answer>> call) {
+    // A client secret, a session cookie or a token never goes to a public host (qits-5005). A
+    // redirect is not followed (Vert.x' default), so this is the only place it could.
+    if (PublicHosts.isPublicAddress(endpoint, idp.domain())) {
+      return Future.failedFuture(
+          new IllegalStateException("a public host gets no platform credential"));
+    }
     long deadline = System.currentTimeMillis() + config.idp().retryWindow().toMillis();
     return attempt(endpoint, call, deadline, 0);
   }

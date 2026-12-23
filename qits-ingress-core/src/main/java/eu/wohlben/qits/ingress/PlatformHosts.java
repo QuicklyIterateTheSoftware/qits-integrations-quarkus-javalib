@@ -5,8 +5,9 @@ import java.util.Locale;
 /**
  * Which host names are the platform's own private pages (qits-3523).
  *
- * <p>qits-public serves the public internet at {@code public.qits.<domain>} and may be hostile:
- * its pages are never the platform's, whatever the domain says. A private page is the platform's
+ * <p>{@code public.<domain>} with every name under it (approved public endpoints, qits-5005) and
+ * qits-public's {@code public.qits.<domain>} serve the public internet and may be hostile: their
+ * pages are never the platform's, whatever the domain says. A private page is the platform's
  * door {@code qits.<domain>}, or one application of it, {@code <app>.qits.<domain>} with one label
  * that is not {@code public}; never the apex or {@code node.<domain>} (both resolve to the public
  * address, ninth review), a deeper name or another project's host. It is also the only kind of
@@ -24,19 +25,17 @@ public final class PlatformHosts {
     return PUBLIC_LABEL + ".qits." + domain;
   }
 
-  /** Whether {@code host} (no port) is qits-public's host or a name under it. */
+  /**
+   * Whether {@code host} (no port) serves the public internet: {@code public.<domain>}, {@code
+   * public.qits.<domain>} or a name under either. A name outside ASCII counts as one.
+   */
   public static boolean isPublic(String host, String domain) {
-    if (host == null || domain == null || domain.isEmpty()) {
-      return false;
-    }
-    String h = trimDot(host.toLowerCase(Locale.ROOT));
-    String p = publicHost(domain.toLowerCase(Locale.ROOT));
-    return h.equals(p) || h.endsWith("." + p);
+    return PublicHosts.isPublic(host, domain);
   }
 
   /** Whether {@code host} (no port) is a private page of the platform, as above. */
   public static boolean isPrivatePage(String host, String domain) {
-    if (host == null || domain == null || domain.isEmpty()) {
+    if (host == null || domain == null || domain.isEmpty() || isPublic(host, domain)) {
       return false;
     }
     String h = host.toLowerCase(Locale.ROOT);
@@ -58,9 +57,5 @@ public final class PlatformHosts {
       return false;
     }
     return s.chars().allMatch(c -> (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-');
-  }
-
-  private static String trimDot(String h) {
-    return h.endsWith(".") ? h.substring(0, h.length() - 1) : h;
   }
 }

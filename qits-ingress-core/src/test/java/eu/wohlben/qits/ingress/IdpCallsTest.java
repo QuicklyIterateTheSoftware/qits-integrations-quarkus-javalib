@@ -61,6 +61,27 @@ class IdpCallsTest {
     assertNull(Idp.dialBase(Optional.empty(), ""));
   }
 
+  /** qits-5005: refused before a connection is opened, so no client is needed here. */
+  @Test
+  void aPublicHostIsNeverAskedAsIdp() {
+    IdpCalls calls = new IdpCalls();
+    calls.idp =
+        new Idp() {
+          @Override
+          public String domain() {
+            return "example.org";
+          }
+
+          @Override
+          public String dialBase() {
+            return "https://acme.public.example.org:8443/idp";
+          }
+        };
+    var answer = calls.grant("Basic x");
+    assertTrue(answer.failed());
+    assertTrue(answer.cause().getMessage().contains("public host"), answer.cause().getMessage());
+  }
+
   @Test
   void theDomainIsReadInOneSpelling() {
     assertEquals("example.com", Idp.domain(Optional.of("  .Example.COM. ")));

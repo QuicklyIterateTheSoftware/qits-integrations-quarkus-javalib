@@ -7,6 +7,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import java.time.Duration;
+import java.util.Optional;
 import org.eclipse.microprofile.config.ConfigProvider;
 
 /**
@@ -25,6 +26,9 @@ import org.eclipse.microprofile.config.ConfigProvider;
  * DocsBearer): the export then goes out bare and the edge's 401 is the refusal that counts. {@link
  * BearerHeaders} says so once.
  *
+ * <p><b>A public host gets no token</b> ({@link PublicHosts}, qits-5005), and none is minted. The
+ * exporters' JDK sender follows no redirect, so the endpoint is the only host to judge.
+ *
  * <p>The client is looked up lazily through {@link OidcClients}, never injected with
  * {@code @NamedOidcClient}: a service that opts out ({@code qits.telemetry.bearer.enabled=false})
  * may not configure the client at all, and an injection point would make it mandatory.
@@ -41,6 +45,13 @@ public class OidcBearerSource implements BearerSource {
   @Override
   public Lookup lookup() {
     TelemetrySettings settings = TelemetrySettings.read();
+    Optional<String> refusal =
+        publicHost(
+            settings.endpoint(),
+            ConfigProvider.getConfig().getOptionalValue("QITS_DOMAIN", String.class).orElse(""));
+    if (refusal.isPresent()) {
+      return Lookup.none(refusal.get());
+    }
     String name = settings.client();
     if (!enabled(name)) {
       return Lookup.none("quarkus.oidc-client." + name + ".client-enabled is false");
@@ -55,6 +66,13 @@ public class OidcBearerSource implements BearerSource {
     } catch (RuntimeException e) {
       return Lookup.none("the oidc client '" + name + "' could not mint a token: " + e);
     }
+  }
+
+  /** Why {@code endpoint} gets no token: it is a public host (qits-5005). Empty when it may. */
+  static Optional<String> publicHost(String endpoint, String domain) {
+    return PublicHosts.isPublicAddress(endpoint, domain)
+        ? Optional.of(TelemetrySettings.ENDPOINT + " names a public host, which gets no platform token")
+        : Optional.empty();
   }
 
   private OidcClient resolve(String name) {

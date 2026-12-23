@@ -210,7 +210,9 @@ public class IngressFilter {
       return;
     }
     String cookie = Paths.matches(request.path(), sessionPaths) ? sessions.cookie(request) : null;
-    if (cookie == null) {
+    // A request that came by a public host has no session, whatever it carries: that host reads
+    // public traffic and may forward a cookie it saw.
+    if (cookie == null || Sessions.viaPublicHost(request, idp.domain())) {
       refuse(request);
       return;
     }

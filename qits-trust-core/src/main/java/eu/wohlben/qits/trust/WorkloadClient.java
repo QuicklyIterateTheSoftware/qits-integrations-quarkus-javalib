@@ -34,7 +34,7 @@ final class WorkloadClient implements WorkloadKeeper.Issuer {
   WorkloadClient(HttpClient client, URI url, BearerSource bearer, Duration timeout) {
     this.client = client;
     this.url = url;
-    this.bearer = bearer;
+    this.bearer = bearer.to(url);
     this.timeout = timeout;
   }
 

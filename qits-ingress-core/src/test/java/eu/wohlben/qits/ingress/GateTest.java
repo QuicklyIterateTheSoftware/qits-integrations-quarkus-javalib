@@ -90,19 +90,21 @@ class GateTest {
         "Bearer first for docker, then Basic for maven");
   }
 
-  /** qits-3523: a request that names qits-public's host is never told to log in there. */
+  /** qits-3523, qits-5005: a request that names a public host is never told to log in there. */
   @Test
   void theChallengeNeverNamesThePublicHost() {
-    List<String> challenges =
-        given()
-            .header("Host", "public.qits." + GateProfile.DOMAIN)
-            .get("/api/echo")
-            .then()
-            .statusCode(401)
-            .extract()
-            .headers()
-            .getValues("WWW-Authenticate");
-    assertEquals(List.of("Bearer realm=\"qits\"", "Basic realm=\"qits\""), challenges);
+    for (String host : List.of("public.qits.", "public.", "acme.public.")) {
+      List<String> challenges =
+          given()
+              .header("Host", host + GateProfile.DOMAIN)
+              .get("/api/echo")
+              .then()
+              .statusCode(401)
+              .extract()
+              .headers()
+              .getValues("WWW-Authenticate");
+      assertEquals(List.of("Bearer realm=\"qits\"", "Basic realm=\"qits\""), challenges, host);
+    }
   }
 
   @Test
@@ -347,7 +349,11 @@ class GateTest {
   /** qits-3523: qits-public's pages and a null origin are foreign, with or without credentials. */
   @Test
   void thePublicHostAndANullOriginGetNoCors() {
-    for (String origin : List.of("https://public.qits." + GateProfile.DOMAIN, "null")) {
+    for (String origin : List.of(
+            "https://public.qits." + GateProfile.DOMAIN,
+            "https://public." + GateProfile.DOMAIN,
+            "https://acme.public." + GateProfile.DOMAIN,
+            "null")) {
       given()
           .header("Origin", origin)
           .header("Authorization", "Bearer " + platformJwt())
@@ -506,6 +512,24 @@ class GateTest {
         lastCall("/idp/api/sessions/introspect").headers().get("Authorization"));
   }
 
+  /** qits-5005, as in the Go library: a public host may forward a cookie it saw. */
+  @Test
+  void aSessionThatCameByAPublicHostOpensNothing() {
+    for (Map<String, String> way :
+        List.of(
+            Map.of("Host", "acme.public." + GateProfile.DOMAIN + ":8443"),
+            Map.of("Host", "public.qits." + GateProfile.DOMAIN),
+            Map.of("X-Forwarded-Host", HOST + ", Public." + GateProfile.DOMAIN))) {
+      given()
+          .headers(way)
+          .header("Cookie", "qits-session=forwarded-cookie")
+          .get("/pages/home")
+          .then()
+          .statusCode(401);
+    }
+    assertEquals(0, calls("/idp/api/sessions/introspect"));
+  }
+
   @Test
   void aSessionWritesNoIdentityAndOpensNoApi() {
     idp.service()
@@ -603,6 +627,8 @@ class GateTest {
             Map.of("Origin", "http://localhost:4200"),
             Map.of("Referer", "https://evil.example/form"),
             Map.of("Origin", "https://public.qits." + GateProfile.DOMAIN),
+            Map.of("Origin", "https://acme.public." + GateProfile.DOMAIN),
+            Map.of("Referer", "https://acme.public." + GateProfile.DOMAIN + "/form"),
             Map.of("Origin", "null"),
             Map.of("Referer", "https://public.qits." + GateProfile.DOMAIN + "/form"))) {
       given()

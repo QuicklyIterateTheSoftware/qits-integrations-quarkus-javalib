@@ -13,11 +13,13 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.stream.Stream;
 import org.jboss.logging.Logger;
 
 /**
@@ -266,6 +268,21 @@ public class Sessions {
         + URLEncoder.encode(redirectTarget(uri), StandardCharsets.UTF_8);
   }
 
+  /**
+   * Whether {@code Host} (or {@code :authority}) or {@code X-Forwarded-Host} names a public host
+   * ({@link PlatformHosts#isPublic}), in any case and with any port.
+   */
+  static boolean viaPublicHost(HttpServerRequest request, String domain) {
+    List<String> named = new ArrayList<>(request.headers().getAll(HttpHeaders.HOST));
+    if (request.authority() != null) {
+      named.add(request.authority().toString());
+    }
+    named.addAll(request.headers().getAll("X-Forwarded-Host"));
+    return named.stream()
+        .flatMap(line -> Stream.of(line.split(",")))
+        .anyMatch(host -> PlatformHosts.isPublic(bare(host.strip()), domain));
+  }
+
   /** The host without its port. */
   static String bare(String authority) {
     int colon = authority.lastIndexOf(':');
@@ -275,7 +292,7 @@ public class Sessions {
   /**
    * Whether a page at {@code origin} is a private page of the platform ({@link
    * PlatformHosts#isPrivatePage}), over https: the pages that may send credentials (CORS), act on
-   * the session cookie and offer the WebSocket bearer subprotocol. qits-public's host, {@code
+   * the session cookie and offer the WebSocket bearer subprotocol. A public host, {@code
    * null}, deeper names and other projects' hosts never are (qits-3523).
    */
   static boolean admitsOrigin(String origin, String domain) {

@@ -16,7 +16,7 @@ class PlatformHostsTest {
     assertTrue(PlatformHosts.isPublic("PUBLIC.qits.example.com.", "example.com"));
     assertTrue(PlatformHosts.isPublic("a.public.qits.example.com", "example.com"));
     assertFalse(PlatformHosts.isPublic("xpublic.qits.example.com", "example.com"));
-    assertFalse(PlatformHosts.isPublic("public.example.com", "example.com"));
+    assertTrue(PlatformHosts.isPublic("public.example.com", "example.com"), "qits-5005");
     assertFalse(PlatformHosts.isPublic("public.qits.", ""));
     assertFalse(PlatformHosts.isPublic(null, "example.com"));
   }
@@ -30,6 +30,8 @@ class PlatformHostsTest {
     assertTrue(PlatformHosts.isPrivatePage("qits.example.com", "example.com"));
     assertTrue(PlatformHosts.isPrivatePage("ci.qits.example.com", "example.com"));
     assertFalse(PlatformHosts.isPrivatePage("public.qits.example.com", "example.com"));
+    assertFalse(PlatformHosts.isPrivatePage("public.example.com", "example.com"));
+    assertFalse(PlatformHosts.isPrivatePage("ci.public.example.com", "example.com"));
     assertFalse(PlatformHosts.isPrivatePage("a.b.qits.example.com", "example.com"));
     assertFalse(PlatformHosts.isPrivatePage("ci.acme.example.com", "example.com"));
     assertFalse(PlatformHosts.isPrivatePage("ci-.qits.example.com", "example.com"));
