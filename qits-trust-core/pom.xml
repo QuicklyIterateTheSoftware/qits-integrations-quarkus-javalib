@@ -17,7 +17,7 @@
     <parent>
         <groupId>eu.wohlben.qits</groupId>
         <artifactId>qits-integrations-quarkus</artifactId>
-        <version>2026.1219.153740</version>
+        <version>2026.1223.205359</version>
     </parent>
 
     <artifactId>qits-trust-core</artifactId>

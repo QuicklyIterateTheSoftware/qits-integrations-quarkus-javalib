@@ -29,7 +29,7 @@
          augments from the classpath at test time without it. -->
     <groupId>eu.wohlben.qits</groupId>
     <artifactId>qits-integrations-quarkus</artifactId>
-    <version>2026.1219.153740</version>
+    <version>2026.1223.205359</version>
     <packaging>pom</packaging>
     <name>qits-integrations-quarkus</name>
 
